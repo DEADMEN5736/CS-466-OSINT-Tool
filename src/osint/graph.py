@@ -40,6 +40,7 @@ from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
+from .docx_report import write_docx
 from .pretext import pretext_risks
 from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
@@ -122,6 +123,7 @@ class ReconState(TypedDict, total=False):
     wayback: dict  # {archived, checked:[{url, kind, status, archive_url}]} (tools/wayback.py)
     org_chart: list[dict]  # inferred reporting lines (osint/orgchart.py)
     pretexts: list[dict]  # defensive social-engineering scenario analysis (osint/pretext.py)
+    docx_report_path: str | None  # executive report (Word)
     redacted_report_path: str | None  # shareable copy with contact details masked
     timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
@@ -893,11 +895,18 @@ def export(state: ReconState) -> dict:
     except Exception as e:
         redacted_path = None
         change_log.append(f"Redacted copy not written: {e}")
+    docx_path = path.with_suffix(".docx")
+    try:  # executive report for management: findings and figures, no individual contact details
+        write_docx({**state, "audit_summary": audit_summary}, docx_path)
+    except Exception as e:
+        docx_path = None
+        change_log.append(f"Executive report (.docx) not written: {e}")
     purged = purge_old_runs(SETTINGS.output_dir, SETTINGS.retention_days)
     if purged:
         change_log.append(f"Retention: deleted {len(purged)} item(s) older than {SETTINGS.retention_days:g} days.")
     result = {"report_path": str(path), "llm_usage": USAGE.describe(), "changes": changes,
               "redacted_report_path": str(redacted_path) if redacted_path else None,
+              "docx_report_path": str(docx_path) if docx_path else None,
               "audit": AUDIT.entries(), "audit_summary": audit_summary}
     try:  # full results as JSON so a run can be replayed in the UI without any API calls
         save_run({**state, **result}, path.with_suffix(".json"))

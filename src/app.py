@@ -17,6 +17,7 @@ from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
 from osint.privacy import redact_state
+from osint.docx_report import write_docx
 from osint.orgchart import to_dot
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
@@ -171,7 +172,7 @@ with report_tab:
         if not report.exists():  # e.g. output folder cleaned: rebuild the workbook from the saved state
             write_report(result, report)
         xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        d1, d2 = st.columns(2)
+        d1, d2, d3 = st.columns(3)
         d1.download_button("⬇️ Download Excel report", report.read_bytes(), file_name=report.name,
                            mime=xlsx, type="primary", use_container_width=True)
         redacted = report.with_name(report.stem + "_redacted.xlsx")
@@ -181,6 +182,14 @@ with report_tab:
                            mime=xlsx, use_container_width=True,
                            help="Names, roles and findings stay; emails and phones are masked, photos and "
                                 "social links removed. Use it for slides, demos and status updates.")
+        docx = report.with_suffix(".docx")
+        if not docx.exists():
+            write_docx(result, docx)
+        d3.download_button("⬇️ Executive report (Word)", docx.read_bytes(), file_name=docx.name,
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                           use_container_width=True,
+                           help="Summary, key figures, findings with recommendations and pretext risks for "
+                                "management. No individual contact details. Save as PDF from Word if needed.")
 
         sec = result.get("email_security") or {}
         if sec:

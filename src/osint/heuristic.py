@@ -75,9 +75,15 @@ def is_name(text: str) -> bool:
     return not (words & _NOT_NAME or has_role_word(text))
 
 
+UI_WORDS = {"tour", "request", "info", "give", "donate", "register", "login", "log", "in", "search", "share",
+            "email", "call", "view", "profile", "bio", "back", "top", "next", "previous", "close", "submit",
+            "website", "download", "cv", "vita", "schedule", "appointment", "now", "here", "click", "see", "all"}
+
+
 def _ui_text(text: str) -> bool:
-    """Button and menu labels ("Apply", "Read More") that sit inside cards."""
-    return all(w.strip(".,").lower() in _NOT_NAME for w in text.split())
+    """Button and menu labels ("Apply", "Read More", "Visit/TOUR") that sit inside cards."""
+    words = [w.lower() for w in re.split(r"[^A-Za-z]+", text) if w]
+    return bool(words) and all(w in _NOT_NAME or w in UI_WORDS for w in words)
 
 
 def _title_like(text: str) -> bool:
@@ -106,7 +112,10 @@ def people_from_cards(html: str) -> list[dict]:
             continue
         seen.add(key)
         parts, size, closed = [], 0, False
+        inside = {id(d) for d in tag.descendants}  # <h4><strong>Name</strong></h4> is one name, not two
         for el in tag.next_elements:
+            if id(el) in inside:
+                continue
             el_name = getattr(el, "name", None)
             if el_name in HEADS and id(el) in name_tags:
                 closed = True  # the card ends where the next person starts
@@ -114,7 +123,8 @@ def people_from_cards(html: str) -> list[dict]:
             if el_name in SECTION and el is not tag:
                 break  # a new section ("Contact us", "Council of Advisors") ends the card
             if isinstance(el, str):
-                txt = _clean(el)
+                # "<strong>Kenneth Adams</strong>, Chief Strategy Officer, Foxhole" -> drop the joiner
+                txt = _clean(el).lstrip(",;:|-\u2013\u2014 ")
                 if txt and el.parent is not tag and txt != name:
                     parts.append(txt)
                     size += len(txt)

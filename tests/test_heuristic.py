@@ -159,3 +159,22 @@ def test_enrich_profiles_fills_missing_title(monkeypatch):
     out = graph.enrich_profiles(state)
     assert out["employees"][0]["title"] == "Java Developer"
     assert "1 job titles" in out["log"][0]
+
+
+TEAM = """<html><body><main><h2>Our Team</h2>
+<h4><strong><a href="/p/sw">Scott Williams</a></strong></h4><p>Associate Chair and Lecturer</p>
+<h4><strong><a href="/p/dc">Dana Cho</a></strong></h4><p>Chief Information Security Officer</p>
+<h2>Council of Advisors</h2>
+<p><strong>Kenneth Adams</strong>, Chief Strategy Officer, Foxhole Technology</p>
+<p><strong>Grant Yost</strong>, Chief Information Security Officer, Blue Health</p>
+<p><a href="/visit">Visit/TOUR</a></p>
+</main></body></html>"""
+
+
+def test_titles_from_nested_name_tags_and_comma_lists():
+    got = {p["name"]: p for p in heuristic.people_from_cards(TEAM)}
+    assert got["Scott Williams"]["title"] == "Associate Chair and Lecturer"
+    assert got["Dana Cho"]["title"] == "Chief Information Security Officer"
+    assert got["Kenneth Adams"]["title"] == "Chief Strategy Officer, Foxhole Technology"
+    assert got["Kenneth Adams"]["affiliation"] == "affiliate"
+    assert got["Grant Yost"]["title"].startswith("Chief Information Security Officer")

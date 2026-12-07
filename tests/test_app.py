@@ -100,3 +100,14 @@ def test_suggested_question_buttons_ask_the_agent(tmp_path, monkeypatch):
     at.run()
     assert not at.exception
     assert asked == ["Who runs IT?"]
+
+
+def test_map_and_gallery(tmp_path):
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["result"] = _finished_run(tmp_path)
+    at.run()
+    assert at.get("deck_gl_json_chart")                                # st.map renders as a deck.gl chart
+    at.toggle[0].set_value(True)
+    at.run()
+    assert not at.exception
+    assert any("Exposure: High" in m.value for m in at.markdown)      # Ann Lee's gallery card

@@ -133,6 +133,7 @@ Keys needed (both have free tiers):
 ```powershell
 streamlit run src/app.py
 ```
+The report view has a map of the geocoded location next to the executive summary, an Employees table sorted by exposure with a **photo gallery** toggle (faces and roles, most exposed first), findings with ATT&CK links, pretext risks, the inferred org chart, infrastructure, the crawl and request audit, and a redacted download for sharing.
 
 **CLI:**
 ```powershell

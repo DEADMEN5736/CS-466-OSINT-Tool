@@ -86,6 +86,21 @@ def target_options(result: dict) -> list[tuple[str, str]]:
     return out[:6]
 
 
+def render_gallery(people: list[dict], per_row: int = 6) -> None:
+    """Grid of people with a photo, most exposed first (shows what an attacker would recognise)."""
+    with_photo = sorted((p for p in people if p.get("photo_url")), key=lambda p: -person_exposure(p)[0])
+    if not with_photo:
+        st.info("No photos were found for these people.")
+        return
+    st.caption(f"{len(with_photo)} of {len(people)} people have a photo on the target's site.")
+    for start in range(0, len(with_photo), per_row):
+        cols = st.columns(per_row)
+        for col, p in zip(cols, with_photo[start:start + per_row]):
+            score, level, _ = person_exposure(p)
+            col.image(p["photo_url"], use_container_width=True)
+            col.markdown(f"**{p['name']}**  \n{(p.get('title') or '')[:60]}  \nExposure: {level} ({score})")
+
+
 def _use_website(url: str) -> None:
     st.session_state["website_input"] = url
 
@@ -182,7 +197,14 @@ with report_tab:
         tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors",
                         "Org chart"])
         with tabs[0]:
-            st.write(s.get("executive_summary", ""))
+            loc = result.get("location") or {}
+            if loc.get("lat") is not None and loc.get("lon") is not None:
+                text_col, map_col = st.columns([3, 2])
+                text_col.write(s.get("executive_summary", ""))
+                map_col.map(pd.DataFrame([{"lat": loc["lat"], "lon": loc["lon"]}]), zoom=14, size=40)
+                map_col.caption(f"📍 {loc.get('display_name', '')}")
+            else:
+                st.write(s.get("executive_summary", ""))
             if result.get("timings"):
                 st.caption("⏱ Time per step: " + ", ".join(
                     f"{t['node']} {t['seconds']:.1f}s" for t in sorted(result["timings"], key=lambda t: -t["seconds"])))
@@ -210,6 +232,8 @@ with report_tab:
                             f"[{attack_label(t)}](https://attack.mitre.org/techniques/{t.replace('.', '/')}/)"
                             for t in techniques))
         with tabs[1]:
+            if st.toggle("Photo gallery", help="Faces and roles of people with a photo, most exposed first"):
+                render_gallery(emps)
             df = pd.DataFrame(emps)
             if not df.empty:
                 df["target"] = [None if e.get("affiliation", "employee") != "employee"

@@ -144,7 +144,7 @@ python -m pytest -q
 |---|---|---|
 | `OSINT_PRIMARY_MODEL` | `openai/gpt-oss-120b` | Groq model used first |
 | `OSINT_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used if the primary errors (rate limit, outage) |
-| `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents) |
+| `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents). Counts only pages that reach the LLM: dead links, non-HTML responses and redirect duplicates are replaced from ranked backup URLs |
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
 | `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |

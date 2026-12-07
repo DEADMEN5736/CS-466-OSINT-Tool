@@ -94,6 +94,8 @@ class ReconState(TypedDict, total=False):
     # discovery
     people_urls: list[str]
     doc_urls: list[str]
+    people_backup: list[str]  # next-best URLs, used when a selected page is skipped (error, not HTML, duplicate)
+    doc_backup: list[str]
     # results (lists merged across parallel branches)
     employees: Annotated[list[dict], merge_people]  # merged by name, so enrichment can fill gaps
     role_contacts: Annotated[list[dict], operator.add]
@@ -332,11 +334,29 @@ def discover(state: ReconState) -> dict:
     doc_scored = [(score_url(u, DOC_KEYWORDS), u) for u in found]
     doc_scored += [(score_url(u, DOC_KEYWORDS) + 8, u) for u in search_hits["doc"]]
 
-    doc_urls = pick_diverse(doc_scored, doc_budget)
-    people_urls = [u for u in pick_diverse(people_scored, people_budget + len(doc_urls)) if u not in doc_urls][:people_budget]
+    doc_ranked = pick_diverse(doc_scored, doc_budget * 2)
+    doc_urls, doc_backup = doc_ranked[:doc_budget], doc_ranked[doc_budget:]
+    people_ranked = [u for u in pick_diverse(people_scored, people_budget * 2 + len(doc_ranked)) if u not in doc_ranked]
+    people_urls, people_backup = people_ranked[:people_budget], people_ranked[people_budget:people_budget * 2]
     log.append(f"Selected {len(people_urls)} people pages and {len(doc_urls)} document pages "
                f"from {len(found) + sum(len(v) for v in search_hits.values())} candidate URLs.")
-    return {"scope_domain": scope, "people_urls": people_urls, "doc_urls": doc_urls, "errors": errors, "log": log}
+    return {"scope_domain": scope, "people_urls": people_urls, "doc_urls": doc_urls,
+            "people_backup": people_backup, "doc_backup": doc_backup, "errors": errors, "log": log}
+
+
+def _budgeted(primary: list[str], backup: list[str]):
+    """Yield URLs until len(primary) of them were actually *used*.
+
+    The caller sends back True when a page reached the LLM. Pages that were skipped (fetch
+    error, robots, not HTML, duplicate after redirect) are replaced from `backup`, so a dead
+    link no longer costs a slot of the page budget.
+    """
+    budget, used = len(primary), 0
+    for url in primary + backup:
+        if used >= budget:
+            return
+        if (yield url):
+            used += 1
 
 
 EXTRACT_PROMPT = """You are extracting OSINT for an authorized penetration test of {org}.
@@ -360,7 +380,15 @@ def extract_people(state: ReconState) -> dict:
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = misattributed = 0
-    for url in state.get("people_urls", []):
+    seen: set[str] = set()
+    urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
+    used = None
+    while True:
+        try:
+            url = urls.send(used)
+        except StopIteration:
+            break
+        used = False
         try:
             page = fetcher.fetch_page(url)
         except (FetchError, OutOfScopeError) as e:
@@ -370,6 +398,11 @@ def extract_people(state: ReconState) -> dict:
         if page.content_type != "html" or len(page.text) < 50:
             visited.append({"url": url, "purpose": "people", "status": "skipped (not HTML)", "found": 0})
             continue
+        if page.url.rstrip("/").lower() in seen:
+            visited.append({"url": url, "purpose": "people", "status": "skipped (duplicate)", "found": 0})
+            continue
+        seen.add(page.url.rstrip("/").lower())
+        used = True
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
         text = page.text[: SETTINGS.max_page_chars]
         try:
@@ -484,7 +517,15 @@ def analyze_documents(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
     docs, visited, errors, corpus = [], [], [], []
-    for url in state.get("doc_urls", []):
+    seen: set[str] = set()
+    urls = _budgeted(state.get("doc_urls", []), state.get("doc_backup", []))
+    used = None
+    while True:
+        try:
+            url = urls.send(used)
+        except StopIteration:
+            break
+        used = False
         try:
             page = fetcher.fetch_page(url)
             pages_read, meta = None, {}
@@ -501,6 +542,11 @@ def analyze_documents(state: ReconState) -> dict:
         if len(text) < 200:
             visited.append({"url": url, "purpose": "document", "status": "skipped (no text)", "found": 0})
             continue
+        if page.url.rstrip("/").lower() in seen:
+            visited.append({"url": url, "purpose": "document", "status": "skipped (duplicate)", "found": 0})
+            continue
+        seen.add(page.url.rstrip("/").lower())
+        used = True
         corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
         try:
             prompt = DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars])

@@ -479,3 +479,61 @@ def test_profile_folders_rejects_program_sections_and_dedupes_slashes():
     assert profile_folders(urls) == set()
     assert pick_diverse([(5, "https://x.edu/about/leadership"), (5, "https://x.edu/about/leadership/")], 5) == \
         ["https://x.edu/about/leadership"]
+
+
+def _drive(gen, dead):
+    out, used = [], None
+    while True:
+        try:
+            url = gen.send(used)
+        except StopIteration:
+            return out
+        out.append(url)
+        used = url not in dead
+
+
+def test_budgeted_backfills_skipped_pages():
+    from osint.graph import _budgeted
+
+    assert _drive(_budgeted(["a", "b", "c"], ["d", "e"]), dead=set()) == ["a", "b", "c"]
+    assert _drive(_budgeted(["a", "b", "c"], ["d", "e"]), dead={"b"}) == ["a", "b", "c", "d"]
+    assert _drive(_budgeted(["a", "b"], ["c"]), dead={"a", "b", "c"}) == ["a", "b", "c"]   # backup runs out
+    assert _drive(_budgeted([], ["x"]), dead=set()) == []
+
+
+def test_extract_people_node_backfills_and_guards(monkeypatch):
+    from osint import graph
+    from osint.models import Employee, PageExtraction
+    from osint.tools.crawler import FetchedPage, FetchError
+
+    pages = {
+        "https://x.edu/staff": "Jane Smith, Dean, jsmith@x.edu (309) 677-1234. John Doe, Clerk, jdoe@x.edu.",
+        "https://x.edu/team": "Amy Bacon, Advisor, abacon@x.edu",
+    }
+
+    class FakeFetcher:
+        def fetch_page(self, url):
+            if url == "https://x.edu/dead":
+                raise FetchError("404")
+            real = "https://x.edu/staff" if url == "https://x.edu/staff-redirect" else url
+            return FetchedPage(url=real, content_type="html", text=pages[real] + " " * 60, links=[], html="")
+
+    llm_calls = []
+
+    def fake_llm(schema, prompt):
+        llm_calls.append(prompt)
+        if "Jane Smith" in prompt:   # the LLM wrongly copies Jane's phone onto John
+            return PageExtraction(employees=[Employee(name="Jane Smith", email="jsmith@x.edu", phone="(309) 677-1234"),
+                                             Employee(name="John Doe", email="jdoe@x.edu", phone="(309) 677-1234")])
+        return PageExtraction(employees=[Employee(name="Amy Bacon", email="abacon@x.edu")])
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: FakeFetcher())
+    monkeypatch.setattr(graph, "invoke_structured", fake_llm)
+    out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu",
+                                "people_urls": ["https://x.edu/dead", "https://x.edu/staff"],
+                                "people_backup": ["https://x.edu/staff-redirect", "https://x.edu/team"]})
+    assert len(llm_calls) == 2                                   # dead link + duplicate replaced from backup
+    people = {e["name"]: e for e in out["employees"]}
+    assert set(people) == {"Jane Smith", "John Doe", "Amy Bacon"}
+    assert people["John Doe"]["phone"] is None and people["Jane Smith"]["phone"] == "(309) 677-1234"
+    assert [v["status"] for v in out["pages_visited"]] == ["error", "ok", "skipped (duplicate)", "ok"]

@@ -2,7 +2,9 @@
 
 **CS 466/566 Final Project: LLMs and Agentic AI Applications**
 
-Give the tool a **physical street address** (and optionally a company name). It finds the organization at that address and its official website. It then crawls that site within strict scope limits and uses an LLM to pull out **employees (name, title, department, email, phone)**, **role mailboxes**, and **handbooks/policies** along with their security-relevant details. Everything is delivered as an **Excel report**.
+Give the tool a **physical street address** (and optionally a company name). It finds the organization at that address and its official website. It then crawls that site within strict scope limits and uses an LLM to pull out **employees (name, title, department, email, phone)**, **role mailboxes**, and **handbooks/policies** along with their security-relevant details. Everything is delivered as an **Excel report**,
+and everything collected is indexed for **RAG**, so you can ask a conversational agent questions about the target
+(*"Who maintains the faculty handbook and how do I reach them?"*).
 
 This automates the first phase of a penetration test, reconnaissance, which is normally hours of manual browsing.
 
@@ -26,7 +28,13 @@ resolve_target ──(no website found)─────────────�
             └────────────┬────────────┘           │
                      summarize ◄──────────────────┘
                          │
+                    build_index ──► Chroma vector store (RAG)
+                         │
                        export ──► Excel (.xlsx)
+
+Q&A agent (create_agent + tools + memory)
+   question ─► model ⇄ [search_documents (Chroma) | find_people (extracted tables)] ─► cited answer
+               middleware: model fallback · summarization · tool-call limit
 ```
 
 | Node | What it does | LLM? |
@@ -38,12 +46,19 @@ resolve_target ──(no website found)─────────────�
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output) | ✅ |
 | `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
 | `summarize` | Infers the email format deterministically, then the **LLM writes `ReconSummary`** | ✅ |
+| `build_index` | **RAG:** chunks every page and document, embeds them locally (sentence-transformers) and stores them in **Chroma** | – |
 | `export` | Writes a 5-sheet Excel workbook | – |
 
 ### Advanced features implemented
 1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, and a list reducer (`Annotated[list, operator.add]`) merges their state.
 2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary`). Validators normalize emails, URLs and names.
-3. *(Bonus) Middleware and guardrails.* Model fallback (`gpt-oss-120b` → `gpt-oss-20b` via `.with_fallbacks`), scope enforcement, robots.txt, rate limiting, size caps, and a **hallucination guard** that drops any email or phone number the LLM reports unless it literally appears on the source page.
+3. **Retrieval-Augmented Generation (RAG).** Handbook PDFs (up to 80 pages each) and crawled pages are chunked, embedded with `all-MiniLM-L6-v2` (runs locally, no API key) and stored in a persisted Chroma index for each run. A **tool-calling agent** (`langchain.agents.create_agent`) answers questions with two tools: semantic `search_documents` and `find_people` over the extracted tables. Every answer cites its source URLs.
+4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
+5. **Middleware and guardrails.**
+   - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
+   - Crawl guardrails: scope enforcement, robots.txt, rate limiting and size caps.
+   - A **hallucination guard** drops any email or phone number the LLM reports unless it literally appears on the source page.
+6. **Monitoring (LangSmith).** Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`, and every graph node, LLM call, tool call and fallback is traced (runs are named `osint-recon` / `osint-qa`).
 
 ### Error handling
 - Geocoding/search/HTTP failures are caught per call and logged. The run continues with whatever data it has.
@@ -83,6 +98,13 @@ python src/main.py "1501 W Bradley Ave, Peoria, IL 61625" --company "Bradley Uni
 
 Reports are saved to `output/osint_<domain>_<timestamp>.xlsx`.
 
+**Ask questions about a finished run (RAG agent):**
+```powershell
+python src/ask.py                     # interactive, newest index
+python src/ask.py "Who maintains the faculty handbook?"
+```
+In the UI, use the **💬 Ask the documents (RAG)** tab. Earlier runs' indexes can be picked from the dropdown, so the Q&A demo works without re-crawling.
+
 **Tests (offline, no keys needed):**
 ```powershell
 python -m pytest -q
@@ -93,7 +115,7 @@ python -m pytest -q
 | Sheet | Contents |
 |---|---|
 | Summary | Target, scope, counts, inferred email format, executive summary, risks, recommendations, errors |
-| Employees | Name, title, department, email, phone, location, source URL |
+| Employees | Name, affiliation (employee / affiliate / external), title, department, email, phone, location, source URL |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
 | Documents | Handbook/policy title, type, sensitivity, summary, security-relevant items, URL |
 | Crawl Log | Every URL fetched, why, and the outcome |
@@ -106,17 +128,22 @@ python -m pytest -q
 | `OSINT_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used if the primary errors (rate limit, outage) |
 | `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents) |
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
+| `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
+| `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 
 ## Project layout
 
 ```
 src/
   app.py              Streamlit UI
-  main.py             CLI
+  main.py             CLI (run recon)
+  ask.py              CLI (Q&A over a saved index)
   osint/
     graph.py          LangGraph workflow (nodes, routing, state)
     models.py         Pydantic structured-output models
     llm.py            Groq LLMs with fallback
+    rag.py            Chunking, embeddings, Chroma index, Q&A agent + middleware
     analysis.py       Hallucination guard + email-format inference
     export.py         Excel writer
     config.py         Settings / env
@@ -131,8 +158,9 @@ tests/test_offline.py
 - Version 1 stays on the target's own website. LinkedIn and other third-party sources are out of scope, partly because their terms forbid scraping.
 - JavaScript-rendered directories aren't executed (no headless browser).
 - The Groq free tier has tight token-per-minute limits, so large page budgets slow down while it retries and falls back.
-- Possible additions: RAG over downloaded handbooks for Q&A, breach-data and DNS/subdomain enumeration, a Postgres-backed history of runs.
+- RAG answers can only cover what the crawl collected. With a small page budget, a department's page may not have been fetched, and the agent will then say so rather than guess.
+- Possible additions: DNS (MX/SPF/DMARC) and certificate-transparency subdomain enumeration, PDF metadata extraction, a Postgres-backed history of runs, and an MCP server exposing the tools.
 
 ## Acknowledgements
-- Built with LangChain, LangGraph, Groq, Tavily, OpenStreetMap (Nominatim/Overpass, © OpenStreetMap contributors), BeautifulSoup, pypdf, openpyxl and Streamlit.
+- Built with LangChain, LangGraph, Groq, Tavily, OpenStreetMap (Nominatim/Overpass, © OpenStreetMap contributors), BeautifulSoup, pypdf, openpyxl and Streamlit, Chroma and sentence-transformers.
 - **AI assistance:** Significant parts of the code and documentation were written with Claude (Anthropic) as a coding assistant, under the author's direction. The author reviewed and tested all code.

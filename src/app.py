@@ -10,8 +10,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pandas as pd
 import streamlit as st
 
-from osint.config import SETTINGS
+from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.graph import get_graph, initial_state
+from osint.rag import RagError, ReconQA, list_indexes
 
 NODE_LABELS = {
     "validate_input": "Validating input & guardrails",
@@ -21,14 +22,17 @@ NODE_LABELS = {
     "extract_people": "Extracting people (LLM structured output)",
     "analyze_documents": "Analyzing handbooks & policies (LLM)",
     "summarize": "Writing executive summary",
+    "build_index": "Building RAG index (embeddings → Chroma)",
     "export": "Building Excel report",
     "fail": "Stopped",
 }
 
 st.set_page_config(page_title="OSINT Recon", page_icon="🔎", layout="wide")
 st.title("🔎 OSINT Recon")
-st.caption("Passive reconnaissance: physical address → organization → website → people, documents and an Excel report.")
+st.caption("Passive reconnaissance: physical address → organization → website → people, documents, "
+           "an Excel report, and a Q&A agent over everything collected.")
 
+# ----------------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Target")
     address = st.text_input("Street address", "1501 W Bradley Ave, Peoria, IL 61625")
@@ -39,14 +43,16 @@ with st.sidebar:
     authorized = st.checkbox("I am authorized to assess this target")
     run = st.button("Run reconnaissance", type="primary", use_container_width=True)
     st.divider()
-    st.markdown("**Models:** " + f"`{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}` (Groq)")
+    st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}` (Groq)")
+    st.markdown("**LangSmith tracing:** " + ("🟢 on" if tracing_enabled() else "⚪ off"))
 
+# ----------------------------------------------------------------------------- run
 if run:
     state = initial_state(address, company or None, authorized, max_pages)
     final: dict = dict(state)
     with st.status("Running workflow…", expanded=True) as status:
         try:
-            for update in get_graph().stream(state, stream_mode="updates"):
+            for update in get_graph().stream(state, run_config(address, company), stream_mode="updates"):
                 for node, delta in update.items():
                     delta = delta or {}
                     st.write(f"**{NODE_LABELS.get(node, node)}**")
@@ -62,22 +68,32 @@ if run:
             final["status"] = "failed"
         ok = final.get("status") != "failed" and final.get("report_path")
         status.update(label="Done" if ok else "Stopped", state="complete" if ok else "error")
+    final.pop("corpus", None)  # raw page text is large; it lives in the RAG index now
     st.session_state["result"] = final
+    if final.get("index_path"):
+        st.session_state["index_choice"] = final["index_path"]
 
 result = st.session_state.get("result")
-if result:
-    if result.get("status") == "failed" or not result.get("report_path"):
+report_tab, ask_tab = st.tabs(["📊 Report", "💬 Ask the documents (RAG)"])
+
+# ----------------------------------------------------------------------------- report
+with report_tab:
+    if not result:
+        st.info("Run reconnaissance from the sidebar to see results here. "
+                "You can still use **Ask the documents** with an index from an earlier run.")
+    elif result.get("status") == "failed" or not result.get("report_path"):
         st.error("The run did not complete.")
         for e in result.get("errors", []):
             st.write("• " + e)
     else:
         t, s = result.get("target", {}), result.get("summary", {})
         emps = result.get("employees", [])
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Organization", t.get("name", "")[:28])
         c2.metric("People found", len(emps))
-        c3.metric("With email", sum(1 for e in emps if e.get("email")))
-        c4.metric("Documents", len(result.get("documents", [])))
+        c3.metric("Employees", sum(1 for e in emps if e.get("affiliation", "employee") == "employee"))
+        c4.metric("With email", sum(1 for e in emps if e.get("email")))
+        c5.metric("Documents", len(result.get("documents", [])))
         st.markdown(f"**Website:** {t.get('website')} · **Scope:** `*.{result.get('scope_domain')}` · "
                     f"**Email format:** {s.get('email_format') or 'not determined'}")
 
@@ -96,7 +112,13 @@ if result:
                 st.subheader("Recommendations")
                 st.markdown("\n".join(f"- {r}" for r in s["recommendations"]))
         with tabs[1]:
-            st.dataframe(pd.DataFrame(emps), use_container_width=True, hide_index=True)
+            df = pd.DataFrame(emps)
+            if not df.empty:
+                cols = [c for c in ["name", "affiliation", "title", "department", "email", "phone", "location",
+                                    "source_url"] if c in df.columns]
+                df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
+                df = df.sort_values(["_outside", "name"]).drop(columns="_outside")
+            st.dataframe(df, use_container_width=True, hide_index=True)
         with tabs[2]:
             st.dataframe(pd.DataFrame(result.get("role_contacts", [])), use_container_width=True, hide_index=True)
         with tabs[3]:
@@ -110,3 +132,60 @@ if result:
         with tabs[5]:
             for e in result.get("errors", []) or ["None"]:
                 st.write("• " + e)
+
+# ----------------------------------------------------------------------------- RAG Q&A
+with ask_tab:
+    indexes = list_indexes()
+    if not indexes:
+        st.info("No RAG index yet. Run reconnaissance first; the index is built automatically.")
+    else:
+        paths = [i["path"] for i in indexes]
+        default = st.session_state.get("index_choice")
+        choice = st.selectbox(
+            "Index", paths, index=paths.index(default) if default in paths else 0,
+            format_func=lambda p: next(f"{i['target']} — {i['created']} ({i['chunks']} chunks)"
+                                       for i in indexes if i["path"] == p))
+        st.session_state["index_choice"] = choice
+
+        if st.session_state.get("qa_path") != choice:
+            try:
+                with st.spinner("Loading index and embedding model…"):
+                    st.session_state["qa"] = ReconQA(choice)
+                st.session_state["qa_path"] = choice
+                st.session_state["chat"] = []
+            except RagError as e:
+                st.error(str(e))
+                st.stop()
+        qa: ReconQA = st.session_state["qa"]
+
+        col_a, col_b = st.columns([4, 1])
+        col_a.caption("The agent decides when to search the documents (semantic retrieval) or the people table, "
+                      "and remembers earlier questions in this chat. Try: *Who maintains the faculty handbook and "
+                      "how do I reach them?*, then *What building is their office in?*")
+        if col_b.button("Clear chat", use_container_width=True):
+            qa.reset()
+            st.session_state["chat"] = []
+
+        chat_box = st.container()  # messages render here, above the input box
+        question = st.chat_input("Ask about the target's documents and people…")
+        with chat_box:
+            for msg in st.session_state.get("chat", []):
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
+                    if msg.get("tools"):
+                        st.caption("Tools used: " + ", ".join(f"`{c['tool']}({c['query']})`" for c in msg["tools"]))
+            if question:
+                st.session_state["chat"].append({"role": "user", "content": question})
+                with st.chat_message("user"):
+                    st.markdown(question)
+                with st.chat_message("assistant"):
+                    with st.spinner("Thinking…"):
+                        try:
+                            r = qa.ask(question)
+                            answer, tools = r["answer"], r["tool_calls"]
+                        except RagError as e:
+                            answer, tools = f"⚠️ {e}", []
+                    st.markdown(answer)
+                    if tools:
+                        st.caption("Tools used: " + ", ".join(f"`{c['tool']}({c['query']})`" for c in tools))
+                st.session_state["chat"].append({"role": "assistant", "content": answer, "tools": tools})

@@ -146,3 +146,20 @@ def test_write_report(tmp_path):
     wb = load_workbook(p)
     assert wb.sheetnames == ["Summary", "Employees", "Role Contacts", "Documents", "Crawl Log"]
     assert wb["Employees"]["A2"].value == "Jane Doe"
+
+
+# ---------- RAG chunking ----------
+
+def test_chunk_corpus_metadata_and_dedup():
+    from osint.rag import chunk_corpus
+
+    corpus = [
+        {"url": "https://x.edu/handbook.pdf", "title": "Handbook", "kind": "document", "text": "Policy text. " * 300},
+        {"url": "https://x.edu/handbook.pdf", "title": "dup", "kind": "document", "text": "Policy text. " * 300},
+        {"url": "https://x.edu/tiny", "title": "tiny", "kind": "page", "text": "too short"},
+    ]
+    docs = chunk_corpus(corpus)
+    assert len(docs) > 1
+    assert {d.metadata["source"] for d in docs} == {"https://x.edu/handbook.pdf"}
+    assert all(len(d.page_content) <= 1000 for d in docs)
+    assert docs[0].metadata["title"] == "Handbook"

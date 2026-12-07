@@ -25,11 +25,28 @@ class Settings:
     request_timeout: float = float(os.getenv("OSINT_REQUEST_TIMEOUT", "30"))
     max_page_chars: int = int(os.getenv("OSINT_MAX_PAGE_CHARS", "6000"))
     max_pdf_pages: int = int(os.getenv("OSINT_MAX_PDF_PAGES", "15"))
-    user_agent: str = "CS466-OSINT-Recon/0.1 (student research project; passive, rate-limited)"
+    embed_model: str = os.getenv("OSINT_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    rag_pdf_pages: int = int(os.getenv("OSINT_RAG_PDF_PAGES", "80"))
+    user_agent: str ="CS466-OSINT-Recon/0.1 (student research project; passive, rate-limited)"
     output_dir: Path = PROJECT_ROOT / "output"
 
 
 SETTINGS = Settings()
+
+
+def tracing_enabled() -> bool:
+    """LangChain/LangGraph send traces to LangSmith automatically when these env vars are set."""
+    flag = (os.getenv("LANGSMITH_TRACING") or os.getenv("LANGCHAIN_TRACING_V2") or "").lower() == "true"
+    return flag and bool(os.getenv("LANGSMITH_API_KEY") or os.getenv("LANGCHAIN_API_KEY"))
+
+
+def run_config(address: str, company: str | None) -> dict:
+    """RunnableConfig for graph runs: names/tags/metadata show up in the LangSmith UI."""
+    return {
+        "run_name": "osint-recon",
+        "tags": ["osint", "cs466"],
+        "metadata": {"address": address, "company": company or ""},
+    }
 
 
 def require_keys() -> None:

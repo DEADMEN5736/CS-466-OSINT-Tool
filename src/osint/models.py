@@ -52,6 +52,12 @@ class Employee(BaseModel):
     email: str | None = None
     phone: str | None = None
     location: str | None = Field(None, description="Office / building / room if listed")
+    affiliation: Literal["employee", "affiliate", "external"] = Field(
+        "employee",
+        description=("employee = works for the organization (staff, faculty, executives); "
+                     "affiliate = board member, trustee, advisory council, emeritus, adjunct; "
+                     "external = works for a different organization (e.g. advisor employed elsewhere)"),
+    )
 
     @field_validator("email")
     @classmethod

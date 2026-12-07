@@ -61,10 +61,13 @@ def write_report(state: dict, path: Path) -> Path:
         ("Scope", f"*.{state.get('scope_domain', '')}"),
         ("Pages visited", len(state.get("pages_visited", []))),
         ("Named individuals", len(employees)),
+        ("  employees", sum(1 for e in employees if e.get("affiliation", "employee") == "employee")),
+        ("  affiliates / external", sum(1 for e in employees if e.get("affiliation", "employee") != "employee")),
         ("  with email", sum(1 for e in employees if e.get("email"))),
         ("  with phone", sum(1 for e in employees if e.get("phone"))),
         ("Role contacts", len(state.get("role_contacts", []))),
         ("Documents analyzed", len(docs)),
+        ("RAG index", f"{state.get('index_chunks', 0)} chunks at {state.get('index_path')}" if state.get("index_path") else "not built"),
         ("Email format", summary.get("email_format") or fmt.get("description") or "Not determined"),
         ("", ""),
         ("Executive summary", summary.get("executive_summary", "")),
@@ -80,10 +83,11 @@ def write_report(state: dict, path: Path) -> Path:
             c.alignment = WRAP
 
     _sheet(wb, "Employees",
-           ["Name", "Title", "Department", "Email", "Phone", "Location", "Source URL"],
-           [[e.get("name"), e.get("title"), e.get("department"), e.get("email"), e.get("phone"),
-             e.get("location"), e.get("source_url")] for e in sorted(employees, key=lambda e: e["name"])],
-           [26, 32, 28, 30, 18, 22, 60])
+           ["Name", "Affiliation", "Title", "Department", "Email", "Phone", "Location", "Source URL"],
+           [[e.get("name"), e.get("affiliation", "employee"), e.get("title"), e.get("department"), e.get("email"),
+             e.get("phone"), e.get("location"), e.get("source_url")]
+            for e in sorted(employees, key=lambda e: (e.get("affiliation", "employee") != "employee", e["name"]))],
+           [26, 12, 32, 28, 30, 18, 22, 60])
 
     _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]

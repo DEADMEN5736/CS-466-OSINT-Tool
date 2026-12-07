@@ -28,6 +28,10 @@
                  └──────┬───────┘
                         ▼
                  ┌──────────────┐
+                 │ build_index  │  (RAG: chunk + embed into Chroma)
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────┐
                  │    export    │
                  └──────────────┘
 """
@@ -47,6 +51,7 @@ from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
 from .export import write_report
 from .llm import structured
+from .rag import RagError, build_index as rag_build_index
 from .models import (
     DocumentAnalysis,
     DocumentRecord,
@@ -96,10 +101,13 @@ class ReconState(TypedDict, total=False):
     role_contacts: Annotated[list[dict], operator.add]
     documents: Annotated[list[dict], operator.add]
     pages_visited: Annotated[list[dict], operator.add]
+    corpus: Annotated[list[dict], operator.add]  # raw text of every page/document, for RAG
     errors: Annotated[list[str], operator.add]
     log: Annotated[list[str], operator.add]
     # final
     email_format: dict
+    index_path: str
+    index_chunks: int
     summary: dict
     report_path: str
     status: Literal["ok", "failed"]
@@ -301,6 +309,9 @@ From the web page below, list:
   1. employees: REAL named individuals who work for {org} (staff, faculty, executives, board).
      Use the person's full name, never a job title as the name. Skip students, alumni, news subjects and
      guest speakers unless they are clearly employees. Copy emails and phone numbers exactly as written.
+     Set affiliation: "employee" for staff/faculty/executives of {org}; "affiliate" for trustees, board,
+     advisory council, emeritus or adjunct roles; "external" if their title names a different employer
+     (e.g. "Analyst, Caterpillar").
   2. role_contacts: shared/role mailboxes or phone lines (help desk, HR, dean's office, admissions...).
 Do NOT invent anything. If a field is not on the page, leave it null. If there are no people, return empty lists.
 
@@ -312,7 +323,7 @@ Page text:
 def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher, extractor = _fetcher(scope), structured(PageExtraction)
-    employees, roles, visited, errors = {}, [], [], []
+    employees, roles, visited, errors, corpus = {}, [], [], [], []
     dropped = 0
     for url in state.get("people_urls", []):
         try:
@@ -324,6 +335,7 @@ def extract_people(state: ReconState) -> dict:
         if page.content_type != "html" or len(page.text) < 50:
             visited.append({"url": url, "purpose": "people", "status": "skipped (not HTML)", "found": 0})
             continue
+        corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
         text = page.text[: SETTINGS.max_page_chars]
         try:
             result: PageExtraction = extractor.invoke(EXTRACT_PROMPT.format(org=org, url=page.url, text=text))
@@ -352,7 +364,7 @@ def extract_people(state: ReconState) -> dict:
     if dropped:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
     return {"employees": [e.model_dump() for e in employees.values()], "role_contacts": roles,
-            "pages_visited": visited, "errors": errors, "log": log}
+            "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}
 
 
 DOC_PROMPT = """You are reviewing a document published by {org} as part of an authorized penetration test /
@@ -370,13 +382,14 @@ Text:
 def analyze_documents(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher, analyzer = _fetcher(scope), structured(DocumentAnalysis)
-    docs, visited, errors = [], [], []
+    docs, visited, errors, corpus = [], [], [], []
     for url in state.get("doc_urls", []):
         try:
             page = fetcher.fetch_page(url)
             pages_read = None
             if page.content_type == "pdf":
-                text, pages_read = pdf_to_text(page.raw, SETTINGS.max_pdf_pages)
+                # read more pages for the RAG index than we send to the LLM summarizer
+                text, pages_read = pdf_to_text(page.raw, SETTINGS.rag_pdf_pages)
             else:
                 text = page.text
         except (FetchError, OutOfScopeError) as e:
@@ -386,6 +399,7 @@ def analyze_documents(state: ReconState) -> dict:
         if len(text) < 200:
             visited.append({"url": url, "purpose": "document", "status": "skipped (no text)", "found": 0})
             continue
+        corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
         try:
             result: DocumentAnalysis = analyzer.invoke(
                 DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars]))
@@ -397,7 +411,11 @@ def analyze_documents(state: ReconState) -> dict:
                                    pages_read=pages_read).model_dump())
         visited.append({"url": page.url, "purpose": "document", "status": "ok", "found": 1})
     relevant = [d for d in docs if d["doc_type"] != "other"]
-    return {"documents": docs, "pages_visited": visited, "errors": errors,
+    for d in docs:  # give indexed documents their real titles
+        for c in corpus:
+            if c["url"] == d["url"]:
+                c["title"] = d["title"]
+    return {"documents": docs, "pages_visited": visited, "errors": errors, "corpus": corpus,
             "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."]}
 
 
@@ -410,7 +428,9 @@ def summarize(state: ReconState) -> dict:
     prompt = (
         f"Write the executive summary of an authorized OSINT reconnaissance of {state['target']['name']} "
         f"({state['target']['website']}). Be factual and concise; this goes to the client.\n\n"
-        f"Named individuals found: {len(employees)} ({sum(1 for e in employees if e.get('email'))} with email, "
+        f"Named individuals found: {len(employees)} "
+        f"({sum(1 for e in employees if e.get('affiliation', 'employee') == 'employee')} employees, rest affiliates/external; "
+        f"{sum(1 for e in employees if e.get('email'))} with email, "
         f"{sum(1 for e in employees if e.get('phone'))} with phone)\n"
         f"Departments seen: {', '.join(depts) or 'n/a'}\n"
         f"Role mailboxes: {', '.join(sorted({r['email'] for r in state.get('role_contacts', []) if r.get('email')})[:15]) or 'n/a'}\n"
@@ -431,6 +451,23 @@ def summarize(state: ReconState) -> dict:
     if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess
         summary["email_format"] = f"{fmt['description']} - {fmt['matches']}/{fmt['tested']} verified addresses"
     return {"email_format": fmt, "summary": summary, "log": ["Executive summary written."]}
+
+
+def build_index(state: ReconState) -> dict:
+    """RAG: chunk + embed every collected page/document into a persisted Chroma index for Q&A."""
+    corpus = state.get("corpus", [])
+    if not corpus:
+        return {"log": ["RAG index skipped: no text collected."]}
+    name = f"{(state.get('scope_domain') or 'target').replace('.', '_')}_{datetime.now():%Y%m%d_%H%M%S}"
+    meta = {"target": state.get("target", {}), "address": state.get("address"),
+            "employees": state.get("employees", []), "role_contacts": state.get("role_contacts", []),
+            "documents": [{"title": d["title"], "url": d["url"]} for d in state.get("documents", [])]}
+    try:
+        path, chunks = rag_build_index(corpus, name, meta)
+    except Exception as e:  # RagError, embeddings model download / disk errors must not kill the report
+        return {"errors": [f"RAG indexing failed: {e}"], "log": ["RAG index could not be built."]}
+    return {"index_path": str(path), "index_chunks": chunks,
+            "log": [f"RAG index built: {chunks} chunks from {len(corpus)} sources -> {path}"]}
 
 
 def export(state: ReconState) -> dict:
@@ -479,7 +516,7 @@ def build_graph():
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
                      ("discover", discover), ("extract_people", extract_people),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
-                     ("export", export), ("fail", fail)]:
+                     ("build_index", build_index), ("export", export), ("fail", fail)]:
         g.add_node(name, fn)
     g.add_edge(START, "validate_input")
     g.add_conditional_edges("validate_input", route_after_validate, ["geocode", "fail"])
@@ -487,7 +524,8 @@ def build_graph():
     g.add_conditional_edges("resolve_target", route_after_resolve, ["discover", "fail"])
     g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
     g.add_edge(["extract_people", "analyze_documents"], "summarize")  # join: waits for both branches
-    g.add_edge("summarize", "export")
+    g.add_edge("summarize", "build_index")
+    g.add_edge("build_index", "export")
     g.add_edge("export", END)
     g.add_edge("fail", END)
     return g.compile()
@@ -507,4 +545,4 @@ def initial_state(address: str, company_name: str | None = None, authorized: boo
                   max_pages: int | None = None) -> ReconState:
     return ReconState(address=address, company_name=company_name, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,
-                      employees=[], role_contacts=[], documents=[], pages_visited=[], errors=[], log=[])
+                      employees=[], role_contacts=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[])

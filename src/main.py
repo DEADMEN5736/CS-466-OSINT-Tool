@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from osint.config import run_config, tracing_enabled
 from osint.graph import get_graph, initial_state
 
 
@@ -23,7 +24,9 @@ def main(argv: list[str] | None = None) -> int:
 
     state = initial_state(args.address, args.company, args.authorized, args.max_pages)
     final: dict = dict(state)
-    for update in get_graph().stream(state, stream_mode="updates"):
+    if tracing_enabled():
+        print("[langsmith] tracing enabled - see https://smith.langchain.com", flush=True)
+    for update in get_graph().stream(state, run_config(args.address, args.company), stream_mode="updates"):
         for node, delta in update.items():
             for line in (delta or {}).get("log", []):
                 print(f"[{node}] {line}", flush=True)
@@ -39,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
             print("  -", e[:200])
     if final.get("report_path"):
         print(f"\nReport: {final['report_path']}")
+        if final.get("index_path"):
+            print(f'Ask questions:  python src/ask.py --index "{final["index_path"]}"')
         return 0
     return 1
 

@@ -34,6 +34,22 @@ SPILLOVER_AFTER = float(os.getenv("OSINT_SPILLOVER_SECONDS", "8"))  # use the fa
 # every main model would make us wait longer than RESERVE_AFTER seconds. Empty string disables.
 RESERVE_MODELS = [m.strip() for m in os.getenv("OSINT_RESERVE_MODELS", "openai/gpt-oss-safeguard-20b").split(",") if m.strip()]
 RESERVE_AFTER = float(os.getenv("OSINT_RESERVE_SECONDS", "30"))
+
+
+def _parse_model_tpm(value: str) -> dict[str, int]:
+    """'openai/gpt-oss-safeguard-20b=2000, other=6000' -> {model: tokens per minute}."""
+    out = {}
+    for item in value.split(","):
+        model, _, n = item.strip().rpartition("=")
+        if model and n.strip().isdigit():
+            out[model.strip()] = int(n)
+    return out
+
+
+# Per-model tokens-per-minute caps. Groq's free tier differs per model (the reserve model allows only
+# 2,000), and a request larger than the cap is refused outright with HTTP 413, so the cap also limits the
+# size of one request. Seeded from OSINT_MODEL_TPM and learned from 413 responses at run time.
+MODEL_TPM: dict[str, int] = _parse_model_tpm(os.getenv("OSINT_MODEL_TPM", ""))
 # Optional local model (Ollama), tried after every Groq model, e.g. OSINT_LOCAL_MODEL=qwen2.5:7b.
 # Needs Ollama running and `pip install langchain-ollama`; silently skipped otherwise.
 LOCAL_MODEL = os.getenv("OSINT_LOCAL_MODEL", "").strip()
@@ -128,6 +144,15 @@ class TokenBudget:
             with self.lock:
                 self.events.append((time.monotonic(), tokens))
 
+    def refund(self, tokens: int) -> None:
+        """Undo the latest reservation of `tokens` (the request was refused and used no quota)."""
+        tokens = min(tokens, self.per_minute)
+        with self.lock:
+            for i in range(len(self.events) - 1, -1, -1):
+                if self.events[i][1] == tokens:
+                    del self.events[i]
+                    return
+
     def acquire(self, tokens: int) -> float:
         """Block until `tokens` fit in the window; returns seconds waited."""
         tokens = min(tokens, self.per_minute)
@@ -156,8 +181,29 @@ _budget_lock = threading.Lock()
 
 def _budget(model: str) -> TokenBudget:
     with _budget_lock:  # a local model has no rate limit
-        limit = 10**9 if model.startswith(LOCAL_PREFIX) else TOKENS_PER_MINUTE
+        if model.startswith(LOCAL_PREFIX):
+            limit = 10**9
+        else:
+            limit = min(TOKENS_PER_MINUTE, int(MODEL_TPM[model] * 0.9)) if model in MODEL_TPM else TOKENS_PER_MINUTE
         return _budgets.setdefault(model, TokenBudget(limit))
+
+
+def fits(model: str, est: int) -> bool:
+    """False when one request of `est` tokens is larger than the model's per-minute cap (Groq answers 413)."""
+    return model.startswith(LOCAL_PREFIX) or model not in MODEL_TPM or est <= MODEL_TPM[model]
+
+
+def learn_limit(model: str, message: str) -> int | None:
+    """Remember a model's real TPM cap from a 413 'Request too large ... Limit 2000, Requested 2721'."""
+    m = re.search(r"\(TPM\): Limit (\d+)", message) or re.search(r"Limit (\d+), Requested", message)
+    if not m:
+        return None
+    limit = int(m.group(1))
+    with _budget_lock:
+        MODEL_TPM[model] = limit
+        if model in _budgets:
+            _budgets[model].per_minute = min(_budgets[model].per_minute, int(limit * 0.9))
+    return limit
 
 
 def estimate_tokens(text: str) -> int:
@@ -192,6 +238,7 @@ class Usage:
             self.failures = 0
             self.cached = 0
             self.local_calls = 0
+            self.too_large = 0
 
     def add(self, **kw):
         with self.lock:
@@ -339,6 +386,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
     attempts = _attempts()
     if not attempts:
         raise LLMError("All models have exhausted their daily token quota.")
+    attempts = [a for a in attempts if fits(a[0], est)] or attempts  # if none fit, let the API say why
     # Spillover: each Groq model has its own token budget, so prefer one with room over idling.
     attempts, spilled = _plan(attempts, est)
     if spilled:
@@ -366,6 +414,11 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
                 continue
             except groq.APIStatusError as e:  # 400 malformed tool call, 413 too large, 5xx
                 last_err = e
+                if e.status_code == 413:
+                    _budget(model).refund(est)  # refused before any tokens were used
+                    if learn_limit(model, str(e)):
+                        USAGE.add(too_large=1)
+                    break
                 if e.status_code >= 500:
                     time.sleep(2)
                     continue

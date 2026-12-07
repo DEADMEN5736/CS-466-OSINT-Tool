@@ -42,3 +42,45 @@ def test_local_model_has_no_rate_limit(monkeypatch):
     monkeypatch.setattr(llm, "_budgets", {})
     assert llm._budget("ollama:x").per_minute > 10**8
     assert llm._budget(llm.SETTINGS.primary_model).per_minute == llm.TOKENS_PER_MINUTE
+
+
+TOO_LARGE = ("Request too large for model `reserve/model` in organization `org_x` service tier `on_demand` on "
+             "tokens per minute (TPM): Limit 2000, Requested 2721, please reduce your message size")
+
+
+def test_parse_and_learn_model_limits(monkeypatch):
+    assert llm._parse_model_tpm("a/b=2000, c=6000,bad, d=x") == {"a/b": 2000, "c": 6000}
+    monkeypatch.setattr(llm, "MODEL_TPM", {})
+    monkeypatch.setattr(llm, "_budgets", {})
+    assert llm._budget("reserve/model").per_minute == llm.TOKENS_PER_MINUTE
+    assert llm.learn_limit("reserve/model", TOO_LARGE) == 2000
+    assert llm._budget("reserve/model").per_minute == 1800       # existing budget shrinks to the real cap
+    assert llm.fits("reserve/model", 1999) and not llm.fits("reserve/model", 2721)
+    assert llm.fits("ollama:x", 10**6) and llm.fits("unknown/model", 10**6)
+    assert llm.learn_limit("m", "some other error") is None
+
+
+def test_too_large_model_is_skipped_after_one_413(monkeypatch):
+    calls = []
+    daily = _fake_groq_error(groq.RateLimitError, 429, "Rate limit reached ... tokens per day (TPD)")
+    big = _fake_groq_error(groq.APIStatusError, 413, TOO_LARGE)
+    errors = {(llm.SETTINGS.primary_model, "function_calling"): daily,
+              (llm.SETTINGS.fallback_model, "function_calling"): daily,
+              (llm.SETTINGS.fallback_model, "json_schema"): daily,
+              ("reserve/model", "function_calling"): big}
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls, errors)(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    monkeypatch.setattr(llm, "MODEL_TPM", {})
+    monkeypatch.setattr(llm, "RESERVE_MODELS", ["reserve/model"])
+    monkeypatch.setattr(llm, "local_status", lambda: (True, "local"))
+    monkeypatch.setattr(llm, "LOCAL_MODEL", "q")
+    llm.USAGE.reset()
+    long_prompt = "x" * 12000                                     # ~3,000+ tokens: over the reserve cap
+    assert llm.invoke_structured(TargetCompany, long_prompt).name == "ollama:q"
+    assert ("reserve/model", "function_calling") in calls and llm.USAGE.too_large == 1
+    calls.clear()
+    assert llm.invoke_structured(TargetCompany, long_prompt + "y").name == "ollama:q"
+    assert all(m != "reserve/model" for m, _ in calls)           # learned: not even tried the second time
+    del errors[("reserve/model", "function_calling")]              # (the fake would refuse any size)
+    assert llm.invoke_structured(TargetCompany, "short").name == "reserve/model"   # small prompts still fit

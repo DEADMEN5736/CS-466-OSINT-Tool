@@ -10,6 +10,14 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .analysis import high_value_targets, target_category
+
+
+def _target(e: dict) -> str | None:
+    if e.get("affiliation", "employee") != "employee":
+        return None
+    return target_category(e.get("title"), e.get("department"))
+
 HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
 WRAP = Alignment(wrap_text=True, vertical="top")
@@ -69,6 +77,7 @@ def write_report(state: dict, path: Path) -> Path:
         ("  with phone", sum(1 for e in employees if e.get("phone"))),
         ("  with photo", sum(1 for e in employees if e.get("photo_url"))),
         ("  with social profiles", sum(1 for e in employees if e.get("social_links"))),
+        ("  high-value targets", ", ".join(f"{len(v)} {k}" for k, v in high_value_targets(employees).items()) or "none"),
         ("Org social accounts", len(state.get("org_socials", []))),
         ("Role contacts", len(state.get("role_contacts", []))),
         ("Documents analyzed", len(docs)),
@@ -106,13 +115,14 @@ def write_report(state: dict, path: Path) -> Path:
             row[0].font = Font(bold=True, color="FFFFFF")
 
     _sheet(wb, "Employees",
-           ["Name", "Affiliation", "Title", "Department", "Email", "Inferred email (unverified)", "Phone",
-            "Location", "Photo URL", "Social links", "Source URL"],
-           [[e.get("name"), e.get("affiliation", "employee"), e.get("title"), e.get("department"), e.get("email"),
-             e.get("email_inferred"), e.get("phone"), e.get("location"), e.get("photo_url"), "\n".join(e.get("social_links") or []),
-             e.get("source_url")]
-            for e in sorted(employees, key=lambda e: (e.get("affiliation", "employee") != "employee", e["name"]))],
-           [26, 12, 32, 28, 30, 30, 18, 22, 45, 45, 60])
+           ["Name", "Affiliation", "High-value target", "Title", "Department", "Email", "Inferred email (unverified)",
+            "Phone", "Location", "Photo URL", "Social links", "Source URL"],
+           [[e.get("name"), e.get("affiliation", "employee"), _target(e), e.get("title"), e.get("department"),
+             e.get("email"), e.get("email_inferred"), e.get("phone"), e.get("location"), e.get("photo_url"),
+             "\n".join(e.get("social_links") or []), e.get("source_url")]
+            for e in sorted(employees, key=lambda e: (e.get("affiliation", "employee") != "employee",
+                                                      not _target(e), e["name"]))],
+           [26, 12, 22, 32, 28, 30, 30, 18, 22, 45, 45, 60])
 
     _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]

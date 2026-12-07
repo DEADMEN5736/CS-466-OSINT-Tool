@@ -64,6 +64,7 @@ Q&A agent (create_agent + tools + memory)
    - Crawl guardrails: scope enforcement, robots.txt, rate limiting and size caps.
    - A **hallucination guard** drops any email or phone number the LLM reports unless it literally appears on the source page.
    - An **attribution check** then drops a contact the page lists under a *different* person (the LLM sometimes copies a neighbour's phone onto the next directory card). Each occurrence belongs to the closest preceding name, with first names used to separate people who share a surname. On a saved Bradley run it kept 98 of 101 contacts; the 3 it removed were office numbers or mailboxes, not personal ones.
+   - **High-value targets:** a rule-based classifier tags employees whose role a social engineer would prioritise. The categories are IT / privileged access, finance and payments, HR, executives and executive support. Teaching faculty only count when they also hold an administrative post. On Bradley it flagged 43 people (24 IT, 12 executives, 6 HR, 1 assistant), which become a finding and a filter in the UI.
 6. **Monitoring (LangSmith).** Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`, and every graph node, LLM call, tool call and fallback is traced (runs are named `osint-recon` / `osint-qa`).
 
 ### Error handling
@@ -130,7 +131,7 @@ python -m pytest -q
 |---|---|
 | Summary | Target, scope, counts, email provider and spoofability, inferred email format, executive summary, findings count, LLM usage, errors |
 | Findings | Severity-coloured findings (critical to info) with category, evidence, recommendation, and whether they came from an automated check or LLM analysis |
-| Employees | Name, affiliation (employee / affiliate / external), title, department, verified email, **inferred email (unverified)**, phone, location, photo URL, social profile links, source URL |
+| Employees | Name, affiliation (employee / affiliate / external), **high-value target category**, title, department, verified email, **inferred email (unverified)**, phone, location, photo URL, social profile links, source URL |
 | Org Social Accounts | The organization's own LinkedIn/X/Facebook/YouTube accounts found on its pages |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
 | Email Security | MX hosts and provider, SPF/DMARC records, spoofability rating with reasons, third-party senders |

@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pandas as pd
 import streamlit as st
 
+from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.export import list_runs, load_run, write_report
 from osint.graph import get_graph, initial_state
@@ -145,13 +146,19 @@ with report_tab:
         with tabs[1]:
             df = pd.DataFrame(emps)
             if not df.empty:
-                cols = [c for c in ["photo_url", "name", "affiliation", "title", "department", "email",
+                df["target"] = [None if e.get("affiliation", "employee") != "employee"
+                                else target_category(e.get("title"), e.get("department")) for e in emps]
+                if st.checkbox(f"Only high-value targets ({int(df['target'].notna().sum())})",
+                               help="IT/help desk, finance and payroll, HR, executives and their assistants"):
+                    df = df[df["target"].notna()]
+                cols = [c for c in ["photo_url", "name", "target", "affiliation", "title", "department", "email",
                                     "email_inferred", "phone",
                                     "location", "social_links", "source_url"] if c in df.columns]
                 df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
                 df = df.sort_values(["_outside", "name"]).drop(columns="_outside")
             st.dataframe(df, use_container_width=True, hide_index=True, column_config={
                 "photo_url": st.column_config.ImageColumn("Photo", width="small"),
+                "target": st.column_config.TextColumn("High-value target"),
                 "social_links": st.column_config.ListColumn("Social links"),
                 "source_url": st.column_config.LinkColumn("Source"),
                 "email_inferred": st.column_config.TextColumn(

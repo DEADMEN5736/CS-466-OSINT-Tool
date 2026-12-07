@@ -41,6 +41,56 @@ def _ascii(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
 
 
+# ----------------------------------------------------------------------------- high-value targets
+# Roles a social engineer would prioritise, checked in this order (first match wins).
+TARGET_CATEGORIES = [
+    ("Executive support", r"executive assistant|assistant to the|chief of staff|office manager"),
+    ("Executive", r"(?<!council )(?<!senate )(?<!association )\bpresident\b|\bprovost\b|chancellor|\bchief\b|\bc[efio]o\b|general counsel|executive director"
+                  r"|\bdean\b|\btrustee"),
+    ("IT / privileged access", r"\bit\b|information technology|technology services|\bsystems? (?:admin|engineer|analyst)"
+                               r"|network|cyber ?security|information security|help ?desk|service desk|technical support"
+                               r"|\bsupport specialist|database|infrastructure|developer|web services|\bciso\b|programmer"
+                               r"|systems integration|data integration|endpoint|enterprise (?:solutions|applications|systems)"
+                               r"|systems development|computer facilities|devops|cloud|identity|active directory"),
+    ("Finance / payments", r"financ|accounting|accountant|accounts payable|payroll|controller|comptroller|treasur"
+                           r"|bursar|procurement|purchasing|budget|business office|student accounts"),
+    ("HR / personnel data", r"human resources|\bhr\b|recruit|benefits|talent|personnel|employee relations"),
+]
+_ACADEMIC = re.compile(r"\b(professor|lecturer|instructor|faculty)\b")
+_ADMIN_WORDS = re.compile(r"\b(dean|chair|director|president|provost|chief|vice)\b")
+
+
+def target_category(title: str | None, department: str | None) -> str | None:
+    """High-value social-engineering category for a role, or None.
+
+    Teaching faculty are excluded unless they also hold an administrative post: a 'Professor of
+    Finance' has no access to the payment system, a 'Professor and Dean' is an executive."""
+    t = f"{title or ''} | {department or ''}".lower()
+    if not t.strip(" |"):
+        return None
+    categories = TARGET_CATEGORIES
+    if _ACADEMIC.search(t):  # faculty: only an administrative post (dean, provost...) makes them a target
+        if not _ADMIN_WORDS.search(t):
+            return None
+        categories = [c for c in TARGET_CATEGORIES if c[0] == "Executive"]
+    for name, pattern in categories:
+        if re.search(pattern, t):
+            return name
+    return None
+
+
+def high_value_targets(people: list[dict]) -> dict[str, list[dict]]:
+    """{category: [person, ...]} for employees only (trustees/external people are reported separately)."""
+    out: dict[str, list[dict]] = {}
+    for p in people:
+        if p.get("affiliation", "employee") != "employee":
+            continue
+        cat = target_category(p.get("title"), p.get("department"))
+        if cat:
+            out.setdefault(cat, []).append(p)
+    return out
+
+
 def _positions(pattern: str, text: str) -> list[int]:
     return [m.start() for m in re.finditer(pattern, text)]
 
@@ -306,6 +356,19 @@ def baseline_findings(state: dict) -> list[dict]:
             "evidence": f"Collected from {len({p['source_url'] for p in with_email})} public pages.",
             "recommendation": "Publish role mailboxes/phone lines instead of personal ones where possible; "
                               "vishing and phishing awareness training for listed staff.",
+        })
+    hvt = high_value_targets(state.get("employees", []))
+    reachable = {c: [p for p in ps if p.get("email") or p.get("phone")] for c, ps in hvt.items()}
+    if sum(len(v) for v in reachable.values()) >= 3:
+        out.append({
+            "title": f"{sum(len(v) for v in reachable.values())} high-value social-engineering targets with "
+                     "published contact details",
+            "severity": "medium", "category": "people exposure", "source": "automated check",
+            "evidence": "; ".join(f"{c}: {len(ps)} (e.g. {', '.join(p['name'] for p in ps[:3])})"
+                                  for c, ps in sorted(reachable.items(), key=lambda kv: -len(kv[1])) if ps),
+            "recommendation": "Give these groups targeted phishing/vishing training; require out-of-band "
+                              "verification for payment changes, password resets and data requests; "
+                              "use phishing-resistant MFA for IT and finance accounts.",
         })
     from .doc_meta import summarize_metadata
 

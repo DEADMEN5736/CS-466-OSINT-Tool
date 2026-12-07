@@ -537,3 +537,33 @@ def test_extract_people_node_backfills_and_guards(monkeypatch):
     assert set(people) == {"Jane Smith", "John Doe", "Amy Bacon"}
     assert people["John Doe"]["phone"] is None and people["Jane Smith"]["phone"] == "(309) 677-1234"
     assert [v["status"] for v in out["pages_visited"]] == ["error", "ok", "skipped (duplicate)", "ok"]
+
+
+def test_target_category():
+    from osint.analysis import target_category as tc
+
+    assert tc("Technical Support Specialist", "Information Technology") == "IT / privileged access"
+    assert tc("Help Desk Manager", None) == "IT / privileged access"
+    assert tc("Payroll Coordinator", "Human Resources") == "Finance / payments"
+    assert tc("Benefits Specialist", "Human Resources") == "HR / personnel data"
+    assert tc("Executive Assistant to the President", None) == "Executive support"
+    assert tc("Provost and Vice President for Academic Affairs", None) == "Executive"
+    assert tc("Professor of Finance", "Finance and Quantitative Methods") is None      # teaching faculty
+    assert tc("Professor and Dean", "College of Business") == "Executive"
+    assert tc("Admissions Counselor", "Admissions") is None
+    assert tc(None, None) is None
+    assert tc(None, "Programmer/Analyst") == "IT / privileged access"                  # title in department field
+    assert tc("Associate Chair and Lecturer", "Center for Cybersecurity") is None       # academic, not IT ops
+    assert tc(None, "Technical Writer; Staff Council President") is None
+
+
+def test_high_value_finding_counts_reachable_employees_only():
+    from osint.analysis import baseline_findings
+
+    people = [{"name": f"P{i}", "title": "Help Desk Technician", "email": f"p{i}@x.edu", "source_url": "u"}
+              for i in range(3)]
+    people += [{"name": "Trustee T", "title": "Trustee", "affiliation": "affiliate", "email": "t@x.edu",
+                "source_url": "u"},
+               {"name": "Quiet Q", "title": "Payroll Clerk", "source_url": "u"}]          # no contact info
+    f = [x for x in baseline_findings({"employees": people}) if "high-value" in x["title"]]
+    assert len(f) == 1 and f[0]["title"].startswith("3 ") and "IT / privileged access: 3" in f[0]["evidence"]

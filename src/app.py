@@ -71,7 +71,7 @@ with st.sidebar:
                             "Needs the in-scope website. Earlier LLM answers in the cache are still reused.")
     llm_mod.NO_LLM = no_llm
     authorized = st.checkbox("I am authorized to assess this target")
-    run = st.button("Run reconnaissance", type="primary", use_container_width=True)
+    run = st.button("Run reconnaissance", type="primary", width="stretch")
     st.divider()
     reserve = ", ".join(f"`{m}`" for m in RESERVE_MODELS)
     st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}`"
@@ -87,7 +87,7 @@ with st.sidebar:
             pick = st.selectbox("Saved runs", [r["path"] for r in runs],
                                 format_func=lambda p: next(f"{r['target']} — {r['saved_at']} ({r['people']} people)"
                                                            for r in runs if r["path"] == p))
-            if st.button("Load run", use_container_width=True):
+            if st.button("Load run", width="stretch"):
                 st.session_state["result"] = load_run(pick)
                 st.session_state["replayed"] = pick
 
@@ -133,7 +133,7 @@ def render_gallery(people: list[dict], per_row: int = 6) -> None:
         cols = st.columns(per_row)
         for col, p in zip(cols, with_photo[start:start + per_row]):
             score, level, _ = person_exposure(p)
-            col.image(p["photo_url"], use_container_width=True)
+            col.image(p["photo_url"], width="stretch")
             links = account_links(p.get("social_links") or [])
             col.markdown(f"**{p['name']}**  \n{(p.get('title') or '')[:60]}  \nExposure: {level} ({score})"
                          + (f"  \n{links}" if links else ""))
@@ -210,12 +210,12 @@ with report_tab:
         xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         d1, d2, d3 = st.columns(3)
         d1.download_button("⬇️ Download Excel report", report.read_bytes(), file_name=report.name,
-                           mime=xlsx, type="primary", use_container_width=True)
+                           mime=xlsx, type="primary", width="stretch")
         redacted = report.with_name(report.stem + "_redacted.xlsx")
         if not redacted.exists():
             write_report(redact_state(result), redacted)
         d2.download_button("⬇️ Redacted copy (for sharing)", redacted.read_bytes(), file_name=redacted.name,
-                           mime=xlsx, use_container_width=True,
+                           mime=xlsx, width="stretch",
                            help="Names, roles and findings stay; emails and phones are masked, photos and "
                                 "social links removed. Use it for slides, demos and status updates.")
         docx = report.with_suffix(".docx")
@@ -223,7 +223,7 @@ with report_tab:
             write_docx(result, docx)
         d3.download_button("⬇️ Executive report (Word)", docx.read_bytes(), file_name=docx.name,
                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                           use_container_width=True,
+                           width="stretch",
                            help="Summary, key figures, findings with recommendations and pretext risks for "
                                 "management. No individual contact details. Save as PDF from Word if needed.")
 
@@ -297,7 +297,7 @@ with report_tab:
                 df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
                 df = df.sort_values(["_outside", "exposure_score", "name"],
                                     ascending=[True, False, True]).drop(columns="_outside")
-            st.dataframe(df, use_container_width=True, hide_index=True, column_config={
+            st.dataframe(df, width="stretch", hide_index=True, column_config={
                 "photo_url": st.column_config.ImageColumn("Photo", width="small"),
                 "target": st.column_config.TextColumn("High-value target"),
                 "exposure": st.column_config.TextColumn("Exposure", help="High >= 60, Medium >= 35"),
@@ -309,10 +309,10 @@ with report_tab:
                     "Inferred email", help="Guessed from the detected address pattern - not verified"),
             })
         with tabs[2]:
-            st.dataframe(pd.DataFrame(result.get("role_contacts", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("role_contacts", [])), width="stretch", hide_index=True)
             if result.get("org_socials"):
                 st.subheader("Organization social accounts")
-                st.dataframe(pd.DataFrame(result["org_socials"]), use_container_width=True, hide_index=True,
+                st.dataframe(pd.DataFrame(result["org_socials"]), width="stretch", hide_index=True,
                              column_config={"url": st.column_config.LinkColumn("URL")})
         with tabs[3]:
             for d in result.get("documents", []):
@@ -342,7 +342,7 @@ with report_tab:
                 st.dataframe(pd.DataFrame([{"host": h["host"], "why interesting": ", ".join(h["tags"]),
                                             "public IPs": ", ".join(h.get("ips") or []),
                                             "live": h.get("live")} for h in subs["hosts"]]),
-                             use_container_width=True, hide_index=True)
+                             width="stretch", hide_index=True)
             else:
                 st.write("Not available: crt.sh was unreachable, or this saved run predates the lookup."
                          if "subdomains" not in result or result.get("subdomains") == {} else "No certificates found.")
@@ -353,16 +353,16 @@ with report_tab:
                 st.caption(f"{result['wayback'].get('archived', 0)} archived people/document URLs; "
                            f"{sum(1 for c in wbk if c['status'] == 'removed')} of {len(wbk)} re-checked are gone "
                            "from the live site but still readable in the archive.")
-                st.dataframe(pd.DataFrame(wbk)[["status", "kind", "url", "archive_url"]], use_container_width=True,
+                st.dataframe(pd.DataFrame(wbk)[["status", "kind", "url", "archive_url"]], width="stretch",
                              hide_index=True, column_config={"archive_url": st.column_config.LinkColumn("Archive copy")})
-            st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("pages_visited", [])), width="stretch", hide_index=True)
             if result.get("audit"):
                 st.subheader("Request audit")
                 st.caption(describe_audit(result.get("audit_summary") or {}) if result.get("audit_summary") else "")
                 kinds = st.multiselect("Show", ["target", "blocked", "third-party"],
                                        ["target", "blocked", "third-party"])
                 st.dataframe(pd.DataFrame([a for a in result["audit"] if a["kind"] in kinds]),
-                             use_container_width=True, hide_index=True)
+                             width="stretch", hide_index=True)
         with tabs[7]:
             chart = result.get("org_chart") or []
             linked = [r for r in chart if r["manager"]]
@@ -372,9 +372,9 @@ with report_tab:
                 st.caption(f"Inferred from titles, departments and listing pages for {len(linked)} of {len(chart)} "
                            "employees - a hypothesis an attacker could form, not an official chart.")
                 names = {r["name"] for r in linked} | {r["manager"] for r in linked}
-                st.graphviz_chart(to_dot([r for r in chart if r["name"] in names]), use_container_width=True)
+                st.graphviz_chart(to_dot([r for r in chart if r["name"] in names]), width="stretch")
                 st.dataframe(pd.DataFrame(linked)[["name", "title", "manager", "reason"]],
-                             use_container_width=True, hide_index=True)
+                             width="stretch", hide_index=True)
         with tabs[6]:
             for e in result.get("errors", []) or ["None"]:
                 st.write("• " + e)
@@ -408,7 +408,7 @@ with ask_tab:
         col_a.caption("The agent decides when to search the documents (semantic retrieval) or the people table, "
                       "and remembers earlier questions in this chat. Try: *Who maintains the faculty handbook and "
                       "how do I reach them?*, then *What building is their office in?*")
-        if col_b.button("Clear chat", use_container_width=True):
+        if col_b.button("Clear chat", width="stretch"):
             qa.reset()
             st.session_state["chat"] = []
 

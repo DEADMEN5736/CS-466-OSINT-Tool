@@ -28,6 +28,7 @@ from bs4 import BeautifulSoup
 from ..config import SETTINGS
 from ..audit import AUDIT
 from ..office import office_kind
+from .render import RenderError, needs_render, render, render_status
 
 MAX_BYTES = 15 * 1024 * 1024  # 15 MB (handbooks can be large PDFs)
 SSRF_GUARD = os.getenv("OSINT_SSRF_GUARD", "1") != "0"  # only fetch hosts that resolve to public IPs
@@ -187,6 +188,7 @@ class FetchedPage:
     links: list[str]
     raw: bytes = b""
     html: str = ""
+    rendered: bool = False  # True when the HTML came from headless Chromium
 
 
 class ScopedFetcher:
@@ -298,8 +300,16 @@ class ScopedFetcher:
             return FetchedPage(url=r.url, content_type=kind, text="", links=[], raw=r.content)
         if "html" not in ctype and "xml" not in ctype:
             return FetchedPage(url=r.url, content_type="other", text="", links=[])
-        text, links = html_to_text(r.text, r.url)
-        return FetchedPage(url=r.url, content_type="html", text=text, links=links, html=r.text)
+        html = r.text
+        text, links = html_to_text(html, r.url)
+        if needs_render(html, text) and render_status()[0]:  # JS-only directory: render, same scope rules
+            try:
+                html = render(r.url, self.scope_domain)
+                text, links = html_to_text(html, r.url)
+                return FetchedPage(url=r.url, content_type="html", text=text, links=links, html=html, rendered=True)
+            except RenderError:
+                pass  # keep the unrendered page
+        return FetchedPage(url=r.url, content_type="html", text=text, links=links, html=html)
 
 
 def html_to_text(html: str, base_url: str) -> tuple[str, list[str]]:

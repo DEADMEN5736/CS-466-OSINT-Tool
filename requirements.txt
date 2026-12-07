@@ -18,3 +18,5 @@ pytest>=8.0
 pandas>=2.0
 # optional: local fallback model via Ollama (set OSINT_LOCAL_MODEL)
 # langchain-ollama>=0.3
+# optional: JavaScript rendering (set OSINT_RENDER_JS=1, then `python -m playwright install chromium`)
+# playwright>=1.45

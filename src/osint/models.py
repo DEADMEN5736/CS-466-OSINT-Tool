@@ -52,11 +52,12 @@ class Employee(BaseModel):
     email: str | None = None
     phone: str | None = None
     location: str | None = Field(None, description="Office / building / room if listed")
-    affiliation: Literal["employee", "affiliate", "external"] = Field(
+    affiliation: Literal["employee", "affiliate", "external", "student"] = Field(
         "employee",
         description=("employee = works for the organization (staff, faculty, executives); "
                      "affiliate = board member, trustee, advisory council, emeritus, adjunct; "
-                     "external = works for a different organization (e.g. advisor employed elsewhere)"),
+                     "external = works for a different organization (e.g. advisor employed elsewhere); "
+                     "student = student, student worker, graduate assistant or alumnus (out of scope)"),
     )
 
     @field_validator("email")

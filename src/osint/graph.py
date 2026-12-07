@@ -468,7 +468,8 @@ From the web page below, list:
      guest speakers unless they are clearly employees. Copy emails and phone numbers exactly as written.
      Set affiliation: "employee" for staff/faculty/executives of {org}; "affiliate" for trustees, board,
      advisory council, emeritus or adjunct roles; "external" if their title names a different employer
-     (e.g. "Analyst, Caterpillar").
+     (e.g. "Analyst, Caterpillar"); "student" for students, student workers, graduate assistants and
+     alumni (they are out of scope and will be discarded, so label them rather than guess).
   2. role_contacts: shared/role mailboxes or phone lines (help desk, HR, dean's office, admissions...).
 Do NOT invent anything. If a field is not on the page, leave it null. If there are no people, return empty lists.
 
@@ -491,7 +492,7 @@ def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
-    dropped = misattributed = 0
+    dropped = misattributed = students = 0
     injections: list[dict] = []
     recall_retries: list[str] = []
     seen: set[str] = set()
@@ -551,8 +552,11 @@ def extract_people(state: ReconState) -> dict:
         for s in page_org_socials:
             if s["url"] not in {o["url"] for o in org_socials}:
                 org_socials.append({**s, "source_url": page.url})
-        page_names = [e.name for e in result.employees]
+        page_names = [e.name for e in result.employees]  # students too: they still own their contacts
         for emp in result.employees:
+            if emp.affiliation == "student" or analysis.is_student(emp.title, emp.department):
+                students += 1  # not employees of the client, so out of scope: never stored
+                continue
             email, phone = analysis.verify_contact(emp.email, emp.phone, page.text)
             dropped += int(bool(emp.email and not email)) + int(bool(emp.phone and not phone))
             owned_email, owned_phone = analysis.attribute_contacts(emp.name, email, phone, page.text, page_names)
@@ -579,6 +583,8 @@ def extract_people(state: ReconState) -> dict:
            f"from {len(visited)} pages; {sum(1 for e in employees.values() if e.photo_url)} photos, "
            f"{sum(1 for e in employees.values() if e.social_links)} with social profiles, "
            f"{len(org_socials)} organization social accounts."]
+    if students:
+        log.append(f"Scope filter discarded {students} student(s)/alumni: not employees of the client.")
     if dropped:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
     if misattributed:

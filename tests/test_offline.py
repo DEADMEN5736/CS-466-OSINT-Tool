@@ -1,5 +1,7 @@
 """Offline unit tests (no network / API keys needed):  pytest -q"""
 
+import pytest
+
 from openpyxl import load_workbook
 
 from osint import analysis
@@ -739,3 +741,17 @@ def test_exposure_score_is_explainable():
     assert exposure_score({**it, "social_links": ["a"]}, manages=4)[0] == 100            # capped
     trustee = {**it, "affiliation": "trustee"}                                             # not an employee role
     assert not any("high-value" in r for r in exposure_score(trustee)[2])
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Student", True), ("Student Worker", True), ("Graduate Assistant", True), ("Graduate Teaching Assistant", True),
+    ("PhD Candidate", True), ("Computer Science major in the Class of 2027", True), ("Alumnus, Board Member", True),
+    ("Undergraduate Student", True), ("Student Ambassador", True),
+    ("Director of Student Affairs", False), ("Student Success Coordinator", False),
+    ("Graduate Student Services Coordinator", False), ("Assistant Professor", False),
+    ("Senior Systems Engineer", False), ("Associate Director of Alumni Relations", False),
+    ("Alumni Relations Associate", False), ("Dean of Students", False), ("", False), (None, False),
+])
+def test_is_student(title, expected):
+    from osint.analysis import is_student
+    assert is_student(title) is expected

@@ -104,6 +104,40 @@ _ACADEMIC = re.compile(r"\b(professor|lecturer|instructor|faculty)\b")
 _ADMIN_WORDS = re.compile(r"\b(dean|chair|director|president|provost|chief|vice)\b")
 
 
+# A title that makes someone a student (or alumnus). Student-*serving* staff titles such as
+# "Director of Student Affairs" or "Student Success Coordinator" must not match.
+_STUDENT_ROLE = re.compile(
+    r"\b(student (worker|employee|assistant|ambassador|athlete|intern|representative|leader|senator|"
+    r"body president|government|manager|supervisor)s?"
+    r"|(undergraduate|graduate|doctoral|ph\.? ?d\.?|master'?s|mba) (student|candidate)s?"
+    r"|graduate (research |teaching )?assistants?|\b(ga|gta|gra)\b"
+    r"|alumn(a|us|i|ae)\b(?! (relations|affairs|engagement|office|association|programs?|services|giving))"
+    r"|class of (19|20)\d\d|\b(freshman|sophomore|junior|senior) (majoring|student)"
+    r"|\bmajor(ing)? in\b)", re.I)
+_STUDENT_ONLY = re.compile(r"^\s*(student|students|undergraduate|graduate student|intern)\s*[,.]?\s*$", re.I)
+_STAFF_ROLE = re.compile(
+    r"\b(director|coordinator|manager(?! of student)|dean|professor|lecturer|instructor|advis[oe]r|counsel(l)?or|"
+    r"officer|specialist|administrator|chair|vice president|provost|librarian|registrar|secretary|"
+    r"analyst|engineer|technician|accountant)\b", re.I)
+
+
+def is_student(title: str | None, department: str | None = None) -> bool:
+    """True when a person's title says they are a student, student worker or alumnus.
+
+    Staff words win (a 'Graduate Student Services Coordinator' is staff) unless the title is
+    explicitly a student job ('Student Worker', 'Graduate Assistant')."""
+    t = (title or "").strip()
+    if not t:
+        return False
+    if _STUDENT_ONLY.match(t):
+        return True
+    if not _STUDENT_ROLE.search(t):
+        return False
+    explicit = re.search(r"\b(student (worker|employee|assistant|ambassador|athlete|intern|representative)|"
+                         r"graduate (research |teaching )?assistant|class of)", t, re.I)
+    return bool(explicit) or not _STAFF_ROLE.search(t)
+
+
 def target_category(title: str | None, department: str | None) -> str | None:
     """High-value social-engineering category for a role, or None.
 

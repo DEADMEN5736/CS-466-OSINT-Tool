@@ -323,7 +323,20 @@ def _sentences(text: str) -> list[str]:
     return [p for p in parts if 40 <= len(p) <= 300 and not re.search(r"\.{4,}|…{2,}", p)]
 
 
-def document_analysis(text: str, url: str, metadata: dict | None = None):
+def html_title(html: str) -> str:
+    """A web page's own name: its main <h1>, else its <title> without the ' | Site name' suffix."""
+    if not html:
+        return ""
+    soup = BeautifulSoup(html, "html.parser")
+    main = soup.find("main") or soup
+    h1 = main.find("h1")
+    text = _clean(h1.get_text(" ", strip=True)) if h1 else ""
+    if not 4 <= len(text) <= 150 and soup.title:
+        text = re.split(r"\s+[|\u2013\u2014-]\s+", _clean(soup.title.get_text()))[0]
+    return text if 4 <= len(text) <= 150 else ""
+
+
+def document_analysis(text: str, url: str, metadata: dict | None = None, html: str = ""):
     """A DocumentAnalysis built without an LLM: type from keywords, title from metadata or the first
     line, the sentences with the most security signals as facts, sensitivity from how strong they are.
     Clearly labelled in the summary so nobody mistakes it for a model's reading."""
@@ -331,7 +344,7 @@ def document_analysis(text: str, url: str, metadata: dict | None = None):
 
     meta_title = _clean((metadata or {}).get("title") or "")
     first_line = next((ln.strip() for ln in (text or "").splitlines() if 8 <= len(ln.strip()) <= 120), "")
-    title = meta_title or first_line or url.rstrip("/").rsplit("/", 1)[-1]
+    title = meta_title or html_title(html) or first_line or url.rstrip("/").rsplit("/", 1)[-1]
     head = f"{title} {url} {(text or '')[:3000]}".lower()
     doc_type = next((t for t, pattern in DOC_TYPES if re.search(pattern, head)), "other")
     scored = []

@@ -206,3 +206,11 @@ def test_spelled_label():
     assert heuristic.spelled_label("campusrec", "Visit Campus Recreation now") == "Campus Recreation"
     assert heuristic.spelled_label("it", "Information Technology") is None  # too short to trust
     assert heuristic.spelled_label("helpdesk", "nothing here") is None
+
+
+def test_keyword_reading_names_web_pages_by_their_heading():
+    html = "<html><head><title>Data Policy 5.07 | X University</title></head><body><main><h1>5.07 Mass Email Policy</h1></main></body></html>"
+    doc = heuristic.document_analysis("long one-line page text " * 50, "https://x.edu/it/data-507/", {}, html)
+    assert doc.title == "5.07 Mass Email Policy"
+    assert heuristic.html_title("<title>Help Desk – X University</title>") == "Help Desk"
+    assert heuristic.html_title("") == ""

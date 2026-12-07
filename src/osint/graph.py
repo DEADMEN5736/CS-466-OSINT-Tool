@@ -939,7 +939,7 @@ def analyze_documents(state: ReconState) -> dict:
             # every model failed (typically quotas): keep the document with a keyword reading instead
             if not isinstance(e, LLMDisabled):
                 errors.append(f"LLM document analysis failed on {page.url}: {e}")
-            result = heuristic.document_analysis(text, page.url, meta)
+            result = heuristic.document_analysis(text, page.url, meta, page.html)
             slot["status"] = "ok (keyword fallback, no LLM)"
             keyword_fallbacks += 1
         docs.append(DocumentRecord(**result.model_dump(), url=page.url, file_type=page.content_type,

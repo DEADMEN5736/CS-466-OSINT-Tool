@@ -41,6 +41,50 @@ def _ascii(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
 
 
+# ----------------------------------------------------------------------------- extraction recall check
+_NAME_HEADING = re.compile(r"(?:Dr\. |Prof\. )?[A-Z][a-zA-Z'\-]+(?: [A-Z]\.?| [A-Z][a-zA-Z'\-]+){1,3}(?:,? (?:Jr|Sr|II|III|IV|PhD)\.?)?")
+_NOT_NAME = {"team", "leadership", "board", "chair", "vice", "office", "staff", "center", "university", "department",
+             "college", "advisory", "council", "contact", "us", "our", "about", "news", "events", "faculty",
+             "administration", "directors", "trustees", "members", "committee", "services", "program", "programs",
+             "resources", "information", "technology", "human", "president", "provost", "dean", "emeritus", "life",
+             "students", "student", "alumni", "giving", "more", "read", "learn", "apply", "visit", "home", "menu",
+             "senior", "executive", "academic", "affairs", "support", "development", "research", "school", "the",
+             "and", "of", "for", "meet", "welcome", "connect", "follow", "quick", "links", "related", "resources",
+             "cybersecurity", "security", "engineering", "business", "health", "arts", "sciences", "science",
+             "plan", "plans", "statement", "vision", "mission", "values", "strategy", "strategic", "updates",
+             "update", "documents", "document", "scorecard", "balanced", "innovations", "innovation", "initiatives",
+             "priorities", "report", "reports", "policy", "policies", "overview", "history", "goals", "awards",
+             "award", "highlights", "opportunities", "partners", "supporting", "frequently", "asked", "questions",
+             "hours", "location", "locations", "directions", "calendar", "forms", "form", "guidelines", "boundary"}
+
+
+def name_headings(html: str) -> list[str]:
+    """Distinct person-like names used as headings/bold labels (directory cards put names there).
+
+    A cheap, deterministic estimate of how many people a page lists, used to catch an LLM
+    extraction that silently drops most of them.
+    """
+    from bs4 import BeautifulSoup
+
+    if not html:
+        return []
+    out = {}
+    for tag in BeautifulSoup(html, "html.parser").find_all(["h2", "h3", "h4", "h5", "h6", "strong", "b"]):
+        text = re.sub(r"\s+", " ", tag.get_text(" ", strip=True))
+        if len(text) > 60 or not _NAME_HEADING.fullmatch(text):
+            continue
+        words = {w.strip(".,").lower() for w in text.split()}
+        if words & _NOT_NAME:
+            continue
+        out.setdefault(person_key(text), text)
+    return list(out.values())
+
+
+def missed_names(expected: list[str], extracted: list[str]) -> list[str]:
+    got = {person_key(n) for n in extracted}
+    return [n for n in expected if person_key(n) not in got]
+
+
 # ----------------------------------------------------------------------------- high-value targets
 # Roles a social engineer would prioritise, checked in this order (first match wins).
 TARGET_CATEGORIES = [

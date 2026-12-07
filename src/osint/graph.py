@@ -380,12 +380,22 @@ Page URL: {url}
 {text}"""
 
 
+RECALL_HINT = """
+
+Your first pass missed most of the people on this page. The page uses about {n} person names as card
+headings; these were not in your answer:
+{names}
+List EVERY real person from the page, including advisory boards, trustees and affiliates (set affiliation
+accordingly). Skip headings that are not people. Copy contact details only as written on the page."""
+
+
 def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = misattributed = 0
     injections: list[dict] = []
+    recall_retries: list[str] = []
     seen: set[str] = set()
     urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
     used = None
@@ -419,6 +429,22 @@ def extract_people(state: ReconState) -> dict:
             errors.append(f"LLM extraction failed on {url}: {e}")
             visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
             continue
+        # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
+        # with the names the page itself uses as card headings and retry once if most were dropped.
+        expected = analysis.name_headings(page.html)
+        missing = analysis.missed_names(expected, [e.name for e in result.employees])
+        if len(missing) >= 5 and len(missing) > len(expected) / 2:
+            try:
+                retry: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
+                    org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE) + RECALL_HINT.format(
+                    n=len(expected), names=fence("\n".join(missing[:60]), "name_list")))
+                known = {analysis.person_key(e.name) for e in result.employees}
+                extra = [e for e in retry.employees if analysis.person_key(e.name) not in known]
+                result.employees += extra
+                recall_retries.append(f"{page.url}: {len(expected)} name headings, first pass "
+                                      f"{len(expected) - len(missing)}, retry added {len(extra)}")
+            except Exception as e:
+                errors.append(f"Recall retry failed on {url}: {e}")
         try:
             media, page_org_socials = associate_media(page.html, page.url, [e.name for e in result.employees])
         except Exception as e:  # media is enrichment only - never lose the people because of it
@@ -459,6 +485,8 @@ def extract_people(state: ReconState) -> dict:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
     if misattributed:
         log.append(f"Attribution check removed {misattributed} email/phone value(s) the page lists under a different person.")
+    if recall_retries:
+        log.append("Recall check re-asked the LLM on " + "; ".join(recall_retries))
     if injections:
         log.append(f"Prompt-injection guard: {len(injections)} instruction-like passage(s) found on target pages "
                    "(fenced as data; reported as a finding).")

@@ -584,3 +584,37 @@ def test_excel_export_neutralises_formula_injection(tmp_path):
     assert any(c.value == "=1+1" for c in cells)                           # text preserved verbatim
     link = next(c for c in wb["Employees"][2] if c.value == "https://x.edu/staff")
     assert link.hyperlink.target == "https://x.edu/staff"
+
+
+def test_name_headings_and_recall_retry(monkeypatch):
+    from osint import graph
+    from osint.analysis import missed_names, name_headings
+    from osint.models import Employee, PageExtraction
+    from osint.tools.crawler import FetchedPage
+
+    board = ["Kenneth Adams", "Steve Bergstrom", "Elliott Brink", "Keith Brooks", "Stacy Brooks", "Avery Bushnell"]
+    html = ("<h2>Leadership Team</h2><h3>Jacob Young</h3><p>Director</p><h2>Advisory Board</h2>"
+            + "".join(f"<h4>{n}</h4><p>Advisor, Acme Corp</p>" for n in board) + "<h3>Strategic Plan</h3>")
+    assert name_headings(html) == ["Jacob Young"] + board
+    assert missed_names(["Dr. Jacob Young", "Kenneth Adams"], ["Jacob Young"]) == ["Kenneth Adams"]
+
+    calls = []
+
+    def fake_llm(schema, prompt):
+        calls.append(prompt)
+        if len(calls) == 1:                       # first pass drops the advisory board
+            return PageExtraction(employees=[Employee(name="Jacob Young", title="Director")])
+        assert "<untrusted_name_list>" in prompt and "Kenneth Adams" in prompt
+        return PageExtraction(employees=[Employee(name=n, title="Advisor", affiliation="external") for n in board]
+                              + [Employee(name="Jacob Young", title="Director")])
+
+    class F:
+        def fetch_page(self, url):
+            text = "Jacob Young Director " + " ".join(f"{n} Advisor, Acme Corp" for n in board)
+            return FetchedPage(url=url, content_type="html", text=text, links=[], html=html)
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: F())
+    monkeypatch.setattr(graph, "invoke_structured", fake_llm)
+    out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu", "people_urls": ["https://x.edu/team"]})
+    assert len(calls) == 2 and len(out["employees"]) == 7
+    assert any(line.startswith("Recall check re-asked") for line in out["log"])

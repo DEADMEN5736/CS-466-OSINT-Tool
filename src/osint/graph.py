@@ -39,6 +39,7 @@ from . import analysis, attack
 from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
 from .audit import AUDIT
+from .privacy import purge_old_runs, redact_state
 from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
@@ -114,6 +115,7 @@ class ReconState(TypedDict, total=False):
     injection_hits: Annotated[list[dict], operator.add]
     audit: list[dict]  # every network request of the run (osint/audit.py)
     audit_summary: dict
+    redacted_report_path: str | None  # shareable copy with contact details masked
     timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
     # final
@@ -839,7 +841,18 @@ def export(state: ReconState) -> dict:
                       "audit": AUDIT.entries(), "audit_summary": audit_summary}, path)
     except Exception as e:
         return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
+    redacted_path = path.with_name(path.stem + "_redacted.xlsx")
+    try:  # shareable copy: names, roles and findings, with contact details masked
+        write_report(redact_state({**state, "llm_usage": USAGE.describe(), "changes": changes,
+                                   "audit_summary": audit_summary}), redacted_path)
+    except Exception as e:
+        redacted_path = None
+        change_log.append(f"Redacted copy not written: {e}")
+    purged = purge_old_runs(SETTINGS.output_dir, SETTINGS.retention_days)
+    if purged:
+        change_log.append(f"Retention: deleted {len(purged)} item(s) older than {SETTINGS.retention_days:g} days.")
     result = {"report_path": str(path), "llm_usage": USAGE.describe(), "changes": changes,
+              "redacted_report_path": str(redacted_path) if redacted_path else None,
               "audit": AUDIT.entries(), "audit_summary": audit_summary}
     try:  # full results as JSON so a run can be replayed in the UI without any API calls
         save_run({**state, **result}, path.with_suffix(".json"))

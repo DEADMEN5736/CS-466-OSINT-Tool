@@ -114,6 +114,9 @@ def test_full_graph_offline(offline):
     assert {"validate_input", "discover", "extract_people", "analyze_documents", "summarize", "export"} <= timed
     assert any(line.startswith("Time per step: ") for line in final["log"])
 
+    shared = openpyxl.load_workbook(final["redacted_report_path"])
+    cells = " ".join(str(c.value) for ws in shared for row in ws.iter_rows() for c in row if c.value)
+    assert "mlopez@x.edu" not in cells and "m***@x.edu" in cells and "Maria Lopez" in cells
     report = openpyxl.load_workbook(final["report_path"])
     assert {"Summary", "Findings", "Employees", "Subdomains", "Crawl Log"} <= set(report.sheetnames)
     saved = json.loads((offline / (final["report_path"].rsplit("\\", 1)[-1].rsplit("/", 1)[-1]

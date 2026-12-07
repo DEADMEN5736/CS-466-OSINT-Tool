@@ -16,6 +16,7 @@ from osint.llm import RESERVE_MODELS
 from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
+from osint.privacy import redact_state
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
 
@@ -151,9 +152,17 @@ with report_tab:
         report = Path(result["report_path"])
         if not report.exists():  # e.g. output folder cleaned: rebuild the workbook from the saved state
             write_report(result, report)
-        st.download_button("⬇️ Download Excel report", report.read_bytes(), file_name=report.name,
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           type="primary")
+        xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        d1, d2 = st.columns(2)
+        d1.download_button("⬇️ Download Excel report", report.read_bytes(), file_name=report.name,
+                           mime=xlsx, type="primary", use_container_width=True)
+        redacted = report.with_name(report.stem + "_redacted.xlsx")
+        if not redacted.exists():
+            write_report(redact_state(result), redacted)
+        d2.download_button("⬇️ Redacted copy (for sharing)", redacted.read_bytes(), file_name=redacted.name,
+                           mime=xlsx, use_container_width=True,
+                           help="Names, roles and findings stay; emails and phones are masked, photos and "
+                                "social links removed. Use it for slides, demos and status updates.")
 
         sec = result.get("email_security") or {}
         if sec:

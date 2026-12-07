@@ -85,7 +85,8 @@ def write_report(state: dict, path: Path) -> Path:
     ws = wb.create_sheet("Summary")
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 110
-    ws.append(["OSINT Reconnaissance Report"])
+    ws.append(["OSINT Reconnaissance Report" + (" (REDACTED - contact details masked)"
+                                                 if state.get("redacted") else "")])
     ws["A1"].font = Font(bold=True, size=16)
     rows = [
         ("Generated", datetime.now().strftime("%Y-%m-%d %H:%M")),

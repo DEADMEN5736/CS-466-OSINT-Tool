@@ -30,6 +30,8 @@ class Settings:
     max_pdf_pages: int = int(os.getenv("OSINT_MAX_PDF_PAGES", "15"))
     embed_model: str = os.getenv("OSINT_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     rag_pdf_pages: int = int(os.getenv("OSINT_RAG_PDF_PAGES", "80"))
+    # Delete saved reports/run files/indexes older than this many days at the end of each run (0 = keep).
+    retention_days: float = float(os.getenv("OSINT_RETENTION_DAYS", "0"))
     user_agent: str ="CS466-OSINT-Recon/0.1 (student research project; passive, rate-limited)"
     output_dir: Path = PROJECT_ROOT / "output"
 

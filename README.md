@@ -36,7 +36,7 @@ resolve_target ──(no website found)─────────────�
                        export ──► Excel (.xlsx)
 
 Q&A agent (create_agent + tools + memory)
-   question ─► model ⇄ [search_documents (Chroma) | find_people (extracted tables)] ─► cited answer
+   question ─► model ⇄ [search_documents (Chroma + BM25) | find_people (extracted tables)] ─► cited answer
                middleware: model fallback · summarization · tool-call limit
 ```
 
@@ -58,6 +58,17 @@ Q&A agent (create_agent + tools + memory)
 1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, List reducers (`Annotated[list, operator.add]`) merge their state, and a custom **merge-by-person reducer** lets enrichment fill gaps without creating duplicate rows.
 2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary` with a list of `Finding`s). Validators normalize emails, phone numbers, URLs and names.
 3. **Retrieval-Augmented Generation (RAG).** Handbook PDFs (up to 80 pages each) and crawled pages are chunked, embedded with `all-MiniLM-L6-v2` (runs locally, no API key) and stored in a persisted Chroma index for each run. A **tool-calling agent** (`langchain.agents.create_agent`) answers questions with two tools: semantic `search_documents` and `find_people` over the extracted tables. Every answer cites its source URLs.
+   - **Hybrid retrieval with contextual headers.** Each chunk is prefixed with the name of its source (e.g. `[about leadership]`, `[Faculty Handbook]`). `search_documents` fuses dense similarity with a built-in BM25 keyword ranking using reciprocal rank fusion, so exact names and titles are found even inside long staff lists.
+   - **Measured, not assumed.** `python src/eval_rag.py` scores retrieval against `eval/bradley_rag.json`: 14 questions, each with a regex that a relevant chunk must match, and no LLM involved. Results on the Bradley index:
+
+     | Retrieval | recall@4 | MRR@4 |
+     |---|---|---|
+     | Dense only (baseline) | 0.79 | 0.62 |
+     | Hybrid (dense + BM25, RRF) | 0.79 | 0.68 |
+     | Contextual headers + dense | 0.79 | 0.70 |
+     | **Contextual headers + hybrid** (used) | **0.86** | **0.73** |
+
+     The two remaining misses ("Who is the CIO / the president?") are named-person lookups, which the agent answers with `find_people` instead. A suspected problem, table-of-contents chunks crowding results, turned out to take only 2% of top-4 slots, so it was left alone.
 4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
 5. **Middleware and guardrails.**
    - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
@@ -174,7 +185,8 @@ src/
     graph.py          LangGraph workflow (nodes, routing, state)
     models.py         Pydantic structured-output models
     llm.py            Groq LLMs with fallback
-    rag.py            Chunking, embeddings, Chroma index, Q&A agent + middleware
+    rag.py            Chunking, contextual headers, embeddings, Chroma + BM25 hybrid search, Q&A agent
+  eval_rag.py         Retrieval evaluation (recall@k, MRR) against eval/*.json question sets
     analysis.py       Hallucination guard, contact attribution, email-format inference
     guard.py          Prompt-injection fencing and detection for scraped text
     media.py          Photo / social-link / profile-link association

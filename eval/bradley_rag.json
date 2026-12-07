@@ -1,0 +1,19 @@
+{
+  "description": "Retrieval eval for a Bradley University run. A retrieved chunk is relevant when it matches `gold` (case-insensitive regex). Facts were verified in the crawled pages/handbooks.",
+  "questions": [
+    {"q": "Who is the Chief Information Officer?", "gold": "Barbra Kerns"},
+    {"q": "What is the network engineer's email address?", "gold": "bwilkins@bradley\\.edu"},
+    {"q": "Can lecturers be promoted to assistant professor?", "gold": "lecturers are not eligible for promotion"},
+    {"q": "What does emeritus status mean for retired faculty?", "gold": "Emeritus Status"},
+    {"q": "How do part-time faculty change their password?", "gold": "BUnetID\\s+and password"},
+    {"q": "Is smoking allowed near campus buildings?", "gold": "Smoke Free Illinois Act"},
+    {"q": "What does the consensual relationship policy say?", "gold": "Consensual Relationship Policy"},
+    {"q": "Can university IT resources be used for outside employment or political campaigns?", "gold": "Outside employment, commercial activities"},
+    {"q": "Do part-time faculty receive tuition remission for their families?", "gold": "remission of tuition"},
+    {"q": "Which administrators report directly to the President?", "gold": "report directly to the President"},
+    {"q": "How is overload teaching handled?", "gold": "as an overload"},
+    {"q": "Who should faculty contact for help using the faculty handbook PDF?", "gold": "contact the Service Desk"},
+    {"q": "What learning management system do instructors use?", "gold": "Sakai"},
+    {"q": "Who is the president of the university?", "gold": "Shadid"}
+  ]
+}

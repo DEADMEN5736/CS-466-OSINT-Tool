@@ -172,3 +172,61 @@ def infer_missing_emails(people: list[dict], fmt: dict, min_confidence: float = 
         first, last = (x.replace("-", "").replace("'", "") for x in parts)
         out.append({"name": p["name"], "email_inferred": f"{PATTERNS[pattern](first, last)}@{domain}"})
     return out
+
+
+def baseline_findings(state: dict) -> list[dict]:
+    """Deterministic findings computed from collected data (no LLM), so core risks are never missed."""
+    out = []
+    people = state.get("employees", [])
+    staff = [p for p in people if p.get("affiliation", "employee") == "employee"]
+    with_email = [p for p in staff if p.get("email")]
+    with_phone = [p for p in staff if p.get("phone")]
+    sec = state.get("email_security") or {}
+    fmt = state.get("email_format") or {}
+
+    if sec:
+        sev = {"high": "high", "medium": "medium", "low": "info"}[sec["spoofability"]]
+        out.append({
+            "title": f"Email spoofability rated {sec['spoofability'].upper()} for {sec['domain']}",
+            "severity": sev, "category": "email security", "source": "automated check",
+            "evidence": f"SPF: {sec['spf'].get('record') or 'missing'} | DMARC: {sec['dmarc'].get('record') or 'missing'}. "
+                        + " ".join(sec.get("reasons", [])),
+            "recommendation": "Move DMARC to p=reject with pct=100 after monitoring reports; end SPF with -all."
+                              if sec["spoofability"] != "low" else "Keep monitoring DMARC aggregate reports.",
+        })
+        if sec.get("senders"):
+            out.append({
+                "title": f"{len(sec['senders'])} third-party services may send mail as {sec['domain']}",
+                "severity": "low", "category": "social engineering", "source": "automated check",
+                "evidence": "SPF includes: " + ", ".join(sec["senders"]),
+                "recommendation": "Review that every included sender is still needed; attackers can impersonate "
+                                  "these vendors' notifications in phishing pretexts.",
+            })
+    if fmt.get("pattern") and fmt.get("confidence", 0) >= 0.5:
+        out.append({
+            "title": "Predictable email address format",
+            "severity": "medium", "category": "people exposure", "source": "automated check",
+            "evidence": f"{fmt.get('description')} matched {fmt['matches']} of {fmt['tested']} verified addresses "
+                        f"on {fmt.get('domain')}.",
+            "recommendation": "Assume addresses are guessable: enforce MFA everywhere, rate-limit and monitor "
+                              "login/password-spray attempts, and train staff on targeted phishing.",
+        })
+    if len(with_email) >= 10:
+        out.append({
+            "title": f"{len(with_email)} staff email addresses and {len(with_phone)} direct phone numbers published",
+            "severity": "medium" if len(with_email) >= 25 else "low", "category": "people exposure",
+            "source": "automated check",
+            "evidence": f"Collected from {len({p['source_url'] for p in with_email})} public pages.",
+            "recommendation": "Publish role mailboxes/phone lines instead of personal ones where possible; "
+                              "vishing and phishing awareness training for listed staff.",
+        })
+    for d in state.get("documents", []):
+        if d.get("sensitivity") == "high":
+            out.append({
+                "title": f"Sensitive internal document publicly accessible: {d['title']}",
+                "severity": "high", "category": "document exposure", "source": "automated check",
+                "evidence": d["url"] + " | " + "; ".join(d.get("security_relevant_items", [])[:3]),
+                "recommendation": "Move internal procedures behind authentication (SSO intranet) and remove "
+                                  "outdated copies.",
+            })
+    return out

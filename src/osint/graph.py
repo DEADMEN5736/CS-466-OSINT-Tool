@@ -26,6 +26,7 @@ from __future__ import annotations
 import difflib
 import math
 import operator
+import re
 import threading
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict
@@ -45,6 +46,7 @@ from .models import (
     EmployeeRecord,
     OrgCandidate,
     PageExtraction,
+    SEVERITY_ORDER,
     ReconSummary,
     RoleContactRecord,
     TargetCompany,
@@ -59,7 +61,9 @@ from .tools.crawler import (
     is_crawlable,
     parse_sitemap,
     pdf_to_text,
+    people_page_score,
     pick_diverse,
+    profile_folders,
     registered_domain,
     score_url,
 )
@@ -297,8 +301,11 @@ def discover(state: ReconState) -> dict:
     people_budget = max(1, math.ceil(max_pages * 0.6))
     doc_budget = max(1, max_pages - people_budget)
 
-    people_scored = [(score_url(u, PEOPLE_KEYWORDS), u) for u in found]
-    people_scored += [(score_url(u, PEOPLE_KEYWORDS) + 8, u) for u in search_hits["people"]]
+    folders = profile_folders(list(found) + list(search_hits["people"]))
+    people_scored = [(people_page_score(u, folders), u) for u in found]
+    people_scored += [(people_page_score(u, folders) + 8, u) for u in search_hits["people"]]
+    if folders:
+        log.append(f"Profile folders (left to enrichment, not LLM): {', '.join(sorted(folders))[:200]}")
     doc_scored = [(score_url(u, DOC_KEYWORDS), u) for u in found]
     doc_scored += [(score_url(u, DOC_KEYWORDS) + 8, u) for u in search_hits["doc"]]
 
@@ -491,6 +498,7 @@ def summarize(state: ReconState) -> dict:
     inferred = analysis.infer_missing_emails(employees, fmt)
     docs = state.get("documents", [])
     depts = sorted({e["department"] for e in employees if e.get("department")})[:25]
+    baseline = analysis.baseline_findings({**state, "email_format": fmt})
     prompt = (
         f"Write the executive summary of an authorized OSINT reconnaissance of {state['target']['name']} "
         f"({state['target']['website']}). Be factual and concise; this goes to the client.\n\n"
@@ -505,7 +513,13 @@ def summarize(state: ReconState) -> dict:
         f"Documents: " + "; ".join(
             f"{d['title']} [{d['doc_type']}, sensitivity {d['sensitivity']}]: {' | '.join(d['security_relevant_items'][:4])}"
             for d in docs[:10]) +
-        "\n\nGive key social-engineering / exposure risks and defensive recommendations. "
+        "\n\nAutomated checks already reported these findings (do NOT repeat them):\n" +
+        "\n".join(f"- [{f['severity']}] {f['title']}" for f in baseline) +
+        "\n\nAdd 2-6 further findings an external social-engineering attacker could exploit, mainly from the "
+        "documents and people data (e.g. help-desk or password-reset procedures, org-chart and approval chains, "
+        "vendors). Every finding needs concrete evidence quoted from the data above and a specific "
+        "recommendation. Only claim what the data explicitly states - if a procedure (e.g. password reset) is "
+        "not described above, do not say it is exposed. Fewer, well-supported findings are better. "
         "Set email_format to a short human description of the inferred pattern, or null if unknown."
     )
     try:
@@ -513,9 +527,11 @@ def summarize(state: ReconState) -> dict:
     except Exception as e:
         summary = ReconSummary(executive_summary=f"(LLM summary unavailable: {e})",
                                email_format=fmt.get("description")).model_dump()
+        summary["findings"] = _rank(baseline)
         return {"email_format": fmt, "summary": summary, "employees": inferred,
                 "errors": [f"Summary LLM failed: {e}"],
                 "log": ["Summary generation failed; using fallback."]}
+    summary["findings"] = _rank(baseline + summary.get("findings", []))
     if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess
         summary["email_format"] = f"{fmt['description']} - {fmt['matches']}/{fmt['tested']} verified addresses"
     log = ["Executive summary written."]
@@ -523,6 +539,32 @@ def summarize(state: ReconState) -> dict:
         log.append(f"Inferred {len(inferred)} likely email addresses from the {fmt['pattern']} pattern "
                    f"(confidence {fmt['confidence']:.0%}); kept in a separate column.")
     return {"email_format": fmt, "summary": summary, "employees": inferred, "log": log}
+
+
+_TITLE_STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "as", "is", "are", "by", "with",
+               "may", "can", "enable", "enables", "allow", "allows", "facilitate", "facilitates", "potential",
+               "publicly", "public", "exposes", "exposed", "reveals", "staff", "internal"}
+
+
+def _title_words(title: str) -> set[str]:
+    words = {w.rstrip("s") for w in re.findall(r"[a-z]+", title.lower())}
+    return {w for w in words if w not in _TITLE_STOP and len(w) > 2}
+
+
+def _rank(findings: list[dict]) -> list[dict]:
+    """Drop near-duplicate findings (automated checks win), then order by severity.
+
+    Two titles are duplicates when their content words overlap by >= 60% of the shorter title,
+    e.g. 'Predictable email format facilitates credential harvesting' ~ 'Predictable email address format'.
+    """
+    kept: list[dict] = []
+    for f in sorted(findings, key=lambda f: f.get("source") != "automated check"):  # automated first
+        words = _title_words(f["title"])
+        dup = any(words and (k := _title_words(g["title"])) and
+                  len(words & k) / min(len(words), len(k)) >= 0.6 for g in kept)
+        if not dup:
+            kept.append(f)
+    return sorted(kept, key=lambda f: SEVERITY_ORDER.get(f.get("severity"), 9))
 
 
 def build_index(state: ReconState) -> dict:

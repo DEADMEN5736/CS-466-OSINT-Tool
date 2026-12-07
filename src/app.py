@@ -113,12 +113,14 @@ with report_tab:
         tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Email security", "Crawl log", "Errors"])
         with tabs[0]:
             st.write(s.get("executive_summary", ""))
-            if s.get("key_risks"):
-                st.subheader("Key risks")
-                st.markdown("\n".join(f"- {r}" for r in s["key_risks"]))
-            if s.get("recommendations"):
-                st.subheader("Recommendations")
-                st.markdown("\n".join(f"- {r}" for r in s["recommendations"]))
+            icons = {"critical": "🟥", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪"}
+            if s.get("findings"):
+                st.subheader(f"Findings ({len(s['findings'])})")
+            for f in s.get("findings", []):
+                with st.expander(f"{icons.get(f['severity'], '')} {f['severity'].upper()} — {f['title']}"):
+                    st.markdown(f"**Category:** {f.get('category')} · **Source:** {f.get('source')}")
+                    st.markdown(f"**Evidence:** {f.get('evidence')}")
+                    st.markdown(f"**Recommendation:** {f.get('recommendation')}")
         with tabs[1]:
             df = pd.DataFrame(emps)
             if not df.empty:

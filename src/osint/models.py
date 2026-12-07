@@ -127,13 +127,29 @@ class DocumentAnalysis(BaseModel):
     sensitivity: Literal["low", "medium", "high"] = "low"
 
 
+Severity = Literal["critical", "high", "medium", "low", "info"]
+SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+class Finding(BaseModel):
+    """One pentest-report finding: what was found, how bad it is, the evidence and the fix."""
+
+    title: str = Field(description="Short finding title, e.g. 'Faculty handbook exposes help-desk reset process'")
+    severity: Severity = Field(description="critical/high/medium/low/info for an external social-engineering attacker")
+    category: Literal["people exposure", "email security", "document exposure", "social engineering",
+                      "infrastructure", "other"] = "other"
+    evidence: str = Field(description="Concrete evidence: counts, quotes, or URLs from the data provided")
+    recommendation: str = Field(description="Specific defensive action")
+    source: Literal["automated check", "LLM analysis"] = "LLM analysis"
+
+
 class ReconSummary(BaseModel):
     """Final executive summary produced by the LLM over all findings."""
 
     executive_summary: str
     email_format: str | None = Field(None, description="Inferred email address pattern, e.g. first initial + last name")
-    key_risks: list[str] = Field(default_factory=list)
-    recommendations: list[str] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list,
+                                    description="Additional findings NOT already covered by the automated checks")
 
 
 # ---------- Internal records (not LLM output) ----------

@@ -77,8 +77,9 @@ def write_report(state: dict, path: Path) -> Path:
         ("Email format", summary.get("email_format") or fmt.get("description") or "Not determined"),
         ("", ""),
         ("Executive summary", summary.get("executive_summary", "")),
-        ("Key risks", "\n".join(f"• {r}" for r in summary.get("key_risks", []))),
-        ("Recommendations", "\n".join(f"• {r}" for r in summary.get("recommendations", []))),
+        ("Findings", ", ".join(f"{n} {sev}" for sev in ("critical", "high", "medium", "low", "info")
+                               if (n := sum(1 for f in summary.get("findings", []) if f.get("severity") == sev)))
+                     or "none"),
         ("LLM usage", state.get("llm_usage", "")),
         ("Errors / warnings", "\n".join(state.get("errors", [])[:30])),
     ]
@@ -88,6 +89,17 @@ def write_report(state: dict, path: Path) -> Path:
         row[0].font = Font(bold=True)
         for c in row:
             c.alignment = WRAP
+
+    _sheet(wb, "Findings", ["Severity", "Title", "Category", "Evidence", "Recommendation", "Source"],
+           [[f.get("severity", "").upper(), f.get("title"), f.get("category"), f.get("evidence"),
+             f.get("recommendation"), f.get("source")] for f in summary.get("findings", [])],
+           [10, 45, 18, 70, 60, 16])
+    sev_fill = {"CRITICAL": "7B0000", "HIGH": "C00000", "MEDIUM": "ED7D31", "LOW": "FFC000", "INFO": "A6A6A6"}
+    for row in wb["Findings"].iter_rows(min_row=2, max_col=1):
+        color = sev_fill.get(row[0].value)
+        if color:
+            row[0].fill = PatternFill("solid", fgColor=color)
+            row[0].font = Font(bold=True, color="FFFFFF")
 
     _sheet(wb, "Employees",
            ["Name", "Affiliation", "Title", "Department", "Email", "Inferred email (unverified)", "Phone",

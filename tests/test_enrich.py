@@ -80,3 +80,34 @@ def test_infer_missing_emails_refuses_weak_patterns():
     assert infer_missing_emails([{"name": "Amy Bacon"}], weak) == []          # too few samples
     mid = infer_email_format([("Amy Bacon", "akbacon@x.edu")] * 4)
     assert infer_missing_emails([{"name": "Rob Lane"}], mid) == []            # needs a middle initial
+
+
+def test_baseline_findings_and_ranking():
+    from osint.analysis import baseline_findings
+    from osint.graph import _rank
+
+    sec = {"domain": "x.edu", "spoofability": "high", "spf": {"record": None}, "dmarc": {"record": None},
+           "reasons": ["No DMARC record"], "senders": ["SendGrid (sendgrid.net)"]}
+    people = [{"name": f"P{i} Q{i}", "email": f"p{i}@x.edu", "phone": None, "source_url": "u"} for i in range(12)]
+    state = {"email_security": sec, "employees": people,
+             "email_format": {"pattern": "flast", "confidence": 0.8, "description": "flast", "matches": 8,
+                              "tested": 10, "domain": "x.edu"},
+             "documents": [{"title": "IT Manual", "sensitivity": "high", "url": "u", "security_relevant_items": []}]}
+    f = baseline_findings(state)
+    titles = [x["title"] for x in f]
+    assert any("spoofability rated HIGH" in t for t in titles)
+    assert "Predictable email address format" in titles
+    assert any(t.startswith("Sensitive internal document") for t in titles)
+    ranked = _rank(f + [{"title": "predictable  EMAIL address format!", "severity": "info"}])
+    assert ranked[0]["severity"] == "high" and len(ranked) == len(f)   # duplicate title dropped
+
+
+def test_rank_drops_paraphrased_duplicates():
+    from osint.graph import _rank
+
+    auto = {"title": "Predictable email address format", "severity": "medium", "source": "automated check"}
+    para = {"title": "Predictable email format facilitates credential harvesting", "severity": "high",
+            "source": "LLM analysis"}
+    other = {"title": "Help desk accepts password resets by phone", "severity": "high", "source": "LLM analysis"}
+    out = _rank([para, other, auto])
+    assert [f["title"] for f in out] == [other["title"], auto["title"]]

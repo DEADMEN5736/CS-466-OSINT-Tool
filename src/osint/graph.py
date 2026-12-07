@@ -54,7 +54,7 @@ from .doc_meta import pdf_metadata
 from .office import OfficeError, office_metadata, office_to_text
 from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
-from .rag import RagError, build_index as rag_build_index, clean_questions, suggest_questions
+from .rag import build_index as rag_build_index, clean_questions, suggest_questions
 from .models import (
     DocumentAnalysis,
     DocumentRecord,

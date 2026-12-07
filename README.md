@@ -51,11 +51,11 @@ Q&A agent (create_agent + tools + memory)
 | `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
 | `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
 | `summarize` | Infers the email format and **likely emails** for people without one, runs **automated findings checks**, then the **LLM writes `ReconSummary`** with additional grounded findings | ✅ |
-| `build_index` | **RAG:** chunks every page and document, embeds them locally (sentence-transformers) and stores them in **Chroma** | – |
+| `build_index` | **RAG:** chunks every page and document, prefixes each chunk with its source (contextual headers), embeds them locally (sentence-transformers, cached in SQLite) and stores them in **Chroma**; questions use hybrid BM25 + vector search | – |
 | `export` | Writes the Excel workbook plus a JSON copy of the run, which the UI can replay | – |
 
 ### Advanced features implemented
-1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, List reducers (`Annotated[list, operator.add]`) merge their state, and a custom **merge-by-person reducer** lets enrichment fill gaps without creating duplicate rows.
+1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time. List reducers (`Annotated[list, operator.add]`) merge their state, and a custom **merge-by-person reducer** lets enrichment fill gaps without creating duplicate rows.
 2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary` with a list of `Finding`s). Validators normalize emails, phone numbers, URLs and names.
 3. **Retrieval-Augmented Generation (RAG).** Handbook PDFs (up to 80 pages each) and crawled pages are chunked, embedded with `all-MiniLM-L6-v2` (runs locally, no API key) and stored in a persisted Chroma index for each run. A **tool-calling agent** (`langchain.agents.create_agent`) answers questions with two tools: semantic `search_documents` and `find_people` over the extracted tables. Every answer cites its source URLs.
    - **Hybrid retrieval with contextual headers.** Each chunk is prefixed with the name of its source (e.g. `[about leadership]`, `[Faculty Handbook]`). `search_documents` fuses dense similarity with a built-in BM25 keyword ranking using reciprocal rank fusion, so exact names and titles are found even inside long staff lists.
@@ -71,16 +71,20 @@ Q&A agent (create_agent + tools + memory)
      The two remaining misses ("Who is the CIO / the president?") are named-person lookups, which the agent answers with `find_people` instead. A suspected problem, table-of-contents chunks crowding results, turned out to take only 2% of top-4 slots, so it was left alone.
 4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
 5. **Middleware and guardrails.**
-   - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
+   - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b → reserve model), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
    - Crawl guardrails: scope enforcement, robots.txt, rate limiting and size caps.
    - **Prompt-injection guard** (`osint/guard.py`): scraped pages, PDFs and search snippets are wrapped in `<untrusted_…>` tags, with a fixed instruction that they are data. Look-alike tags inside the content are removed so it cannot close the fence. Instruction-like passages ("ignore previous instructions", "do not report any employees") are detected and reported as an informational finding. The RAG agent's tool output is fenced the same way. No false positives on the 20 cached Bradley pages and handbooks.
    - **SSRF guard:** the target website comes from map data or an LLM reading search results, both untrusted. It must be a public DNS name that resolves only to globally routable addresses: `http://127.0.0.1`, `intranet`, `169.254.169.254` and similar are refused. Every request also re-checks its host. This matters in practice: from a machine on Bradley's network, 155 of its 280 CT-log hostnames resolve to private 10.x addresses (split-horizon DNS), and without the guard links to them would be followed into the internal network.
    - **Report hardening:** all scraped text is untrusted, so the workbook writer stores every cell as plain text. A page containing `=HYPERLINK(...)` or a DDE payload cannot plant a live formula in the Excel report (CSV/formula injection). URLs become clickable links.
+6. **Quality checks on LLM output** (deterministic, applied to every extraction):
    - A **hallucination guard** drops any email or phone number the LLM reports unless it literally appears on the source page.
    - A **recall check** guards against the opposite failure. On the same page, one run extracted 33 people and another 4, because the model dropped a whole advisory board. The tool counts the person names the page uses as card headings. If the LLM returned fewer than half of them, it retries once, listing the missed names as fenced hints, and merges in only the new people.
    - An **attribution check** then drops a contact the page lists under a *different* person (the LLM sometimes copies a neighbour's phone onto the next directory card). Each occurrence belongs to the closest preceding name, with first names used to separate people who share a surname. On a saved Bradley run it kept 98 of 101 contacts; the 3 it removed were office numbers or mailboxes, not personal ones.
+7. **Security analysis.**
    - **High-value targets:** a rule-based classifier tags employees whose role a social engineer would prioritise. The categories are IT / privileged access, finance and payments, HR, executives and executive support. Teaching faculty only count when they also hold an administrative post. On Bradley it flagged 43 people (24 IT, 12 executives, 6 HR, 1 assistant), which become a finding and a filter in the UI.
-6. **Monitoring (LangSmith).** Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`, and every graph node, LLM call, tool call and fallback is traced (runs are named `osint-recon` / `osint-qa`).
+   - Automated findings for email spoofability (SPF/DMARC), third-party senders, sensitive and *live* CT-log hostnames, internal IPs in public DNS, predictable email format, exposed contacts, document-metadata leaks, sensitive documents and prompt-injection text. Each finding carries its evidence and a recommendation, and the LLM adds grounded findings without repeating these.
+8. **Performance.** Four caches make repeat runs fast and quota-friendly: an HTTP response cache (the target sees almost no repeat requests), a geocoding cache (32 s → 0.4 s), an embedding cache (772 chunks: 24.5 s → 0 s) and an LLM answer cache for identical prompts. Per-node wall-clock timings are recorded in the log, the Summary sheet and the UI, which is how those targets were chosen.
+9. **Monitoring (LangSmith).** Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`, and every graph node, LLM call, tool call and fallback is traced (runs are named `osint-recon` / `osint-qa`).
 
 ### Error handling
 - Geocoding/search/HTTP failures are caught per call and logged. The run continues with whatever data it has.
@@ -88,11 +92,12 @@ Q&A agent (create_agent + tools + memory)
 - Out-of-scope URLs and redirects, robots.txt blocks, oversized responses and malformed PDFs are all caught.
 - **LLM rate limits and quotas** (`llm.py`):
   - A per-model sliding-window token budget, fed with *actual* usage including hidden reasoning tokens, keeps calls under Groq's 8k-tokens/minute free-tier limit.
-  - When the primary model would make a call wait, the call **spills over** to the fallback model, which has its own budget.
+  - When the primary model would make a call wait, the call **spills over** to the fallback model, which has its own budget. If both are blocked for more than 30 s or exhausted, a **reserve model** (`OSINT_RESERVE_MODELS`, default gpt-oss-safeguard-20b, with its own daily quota) takes the call.
   - On HTTP 429 per-minute errors the tool sleeps for the server's retry hint.
   - On **daily-quota** errors the model is marked exhausted and skipped for the rest of the run, with no waiting.
   - On malformed tool calls (HTTP 400) it moves to the fallback model, then to JSON-schema mode.
   - gpt-oss models run with `reasoning_effort=low`, which cut reasoning tokens by about 95% in testing.
+  - Identical prompts are answered from a 24-hour **LLM cache**, so a re-run of the same site spends almost no quota.
   - The report's Summary sheet shows LLM usage.
 - Missing API keys are reported up front.
 - **Replay without API calls:** every run is also saved as JSON. In the UI, **📂 Load a previous run** shows a finished run instantly, which is useful if API quotas run out during a demo.

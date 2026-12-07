@@ -14,6 +14,10 @@ from osint.graph import get_graph, initial_state
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows consoles default to cp1252; LLM answers often contain characters like U+2011.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="LLM-powered OSINT recon: physical address -> Excel intel report")
     ap.add_argument("address", help="Street address of the target organization")
     ap.add_argument("--company", help="Optional company name to disambiguate multi-tenant buildings")

@@ -15,6 +15,10 @@ from osint.rag import RagError, ReconQA, list_indexes
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows consoles default to cp1252; LLM answers often contain characters like U+2011.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Ask questions about a completed recon run")
     ap.add_argument("question", nargs="?", help="Ask one question and exit (omit for interactive mode)")
     ap.add_argument("--index", help="Index folder (default: newest under output/indexes)")

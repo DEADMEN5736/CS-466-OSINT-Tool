@@ -143,3 +143,20 @@ def test_untrusted_text_cannot_load_remote_images(tmp_path):
     shown = [m.value for m in at.markdown]
     assert not any("attacker.example" in v for v in shown)
     assert any("[image removed: x]" in v for v in shown)
+
+
+def test_gallery_shows_local_copies_and_does_not_load_remote_photos(tmp_path):
+    state = _finished_run(tmp_path)
+    img = tmp_path / "a.png"
+    img.write_bytes(bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478"
+                                  "9c6360000002000154a24f5d0000000049454e44ae426082"))
+    state["employees"][0]["photo_file"] = str(img)
+    state["employees"][1]["photo_url"] = "https://www.x.edu/b.jpg"  # no local copy
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["result"] = state
+    at.run()
+    next(t for t in at.toggle if t.label == "Photo gallery").set_value(True).run()
+    assert not at.exception
+    shown = [m.value for m in at.markdown]
+    assert any("[photo](https://www.x.edu/b.jpg) (not loaded)" in v for v in shown)
+    assert any(t.label.startswith("Load the 1 photos") and t.value is False for t in at.toggle)

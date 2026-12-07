@@ -120,8 +120,17 @@ def account_links(urls: list[str]) -> str:
     return " · ".join(out)
 
 
+def local_photo(p: dict) -> str | None:
+    """The run's local copy of the person's photo (osint/photos.py), if it is still on disk."""
+    f = p.get("photo_file")
+    return f if f and Path(f).is_file() else None
+
+
 def render_gallery(people: list[dict], per_row: int = 6) -> None:
-    """Grid of people with a photo, most exposed first (shows what an attacker would recognise)."""
+    """Grid of people with a photo, most exposed first (shows what an attacker would recognise).
+
+    Photos come from the local copies saved during the run, so opening the report sends nothing to the
+    target. Loading the rest straight from the web is opt-in, because the browser then contacts the site."""
     with_photo = sorted((p for p in people if p.get("photo_url")), key=lambda p: -person_exposure(p)[0])
     if not with_photo:
         st.info("No photos were found for these people.")
@@ -130,11 +139,24 @@ def render_gallery(people: list[dict], per_row: int = 6) -> None:
     st.caption(f"{len(with_photo)} of {len(people)} people have a photo"
                + (f" ({len(with_photo) - grav} on the target's site, {grav} from their Gravatar)." if grav
                   else " on the target's site."))
+    remote = [p for p in with_photo if not local_photo(p)]
+    load_remote = False
+    if remote:
+        load_remote = st.toggle(f"Load the {len(remote)} photos without a local copy from the web",
+                                value=False, key="gallery_remote",
+                                help="Off: those photos are shown as links. On: your browser fetches them from "
+                                     "the target's site (or Gravatar), which the target can see and the "
+                                     "audit log does not record.")
     for start in range(0, len(with_photo), per_row):
         cols = st.columns(per_row)
         for col, p in zip(cols, with_photo[start:start + per_row]):
             score, level, _ = person_exposure(p)
-            col.image(p["photo_url"], width="stretch")
+            if local_photo(p):
+                col.image(local_photo(p), width="stretch")
+            elif load_remote:
+                col.image(p["photo_url"], width="stretch")
+            else:
+                col.markdown(f"[photo]({p['photo_url']}) (not loaded)")
             links = account_links(p.get("social_links") or [])
             col.markdown(f"**{safe_md(p['name'])}**  \n{safe_md((p.get('title') or '')[:60])}  \nExposure: {level} ({score})"
                          + (f"  \n{links}" if links else ""))

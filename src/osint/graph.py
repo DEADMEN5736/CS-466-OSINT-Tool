@@ -38,7 +38,8 @@ from langgraph.graph import END, START, StateGraph
 
 from . import analysis, attack
 from .config import SETTINGS, ConfigError, require_keys
-from .export import save_run, write_report
+from .export import person_exposure, save_run, write_report
+from . import photos
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
 from .docx_report import write_docx
@@ -859,6 +860,17 @@ def identity_lookup(state: ReconState) -> dict:
     return {"employees": updates, "errors": errors, "log": log or ["Identity lookups: no staff to check."]}
 
 
+def save_photos(state: ReconState) -> dict:
+    """Local copies of people's photos (osint/photos.py), so the report never loads them from the site."""
+    if photos.PHOTO_DOWNLOADS <= 0:
+        return {"log": ["Photo copies disabled (OSINT_PHOTO_DOWNLOADS=0)."]}
+    scope = state.get("crawl_scope") or state["scope_domain"]
+    updates, log, errors = photos.download_photos(
+        [e for e in state.get("employees", []) if e.get("affiliation", "employee") == "employee"],
+        _fetcher(scope), lambda url: in_scope(url, scope), order_key=lambda e: -person_exposure(e)[0])
+    return {"employees": updates, "log": log, "errors": errors}
+
+
 DOC_PROMPT = """You are reviewing a document published by {org} as part of an authorized penetration test /
 OSINT assessment. Summarize it and list concrete facts that an attacker could use (help-desk procedures,
 password/MFA rules, physical access and badges, VPN/remote access, software and vendors in use, approval
@@ -1202,6 +1214,7 @@ def build_graph():
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
                      ("infra_recon", infra_recon), ("archive_recon", archive_recon), ("discover", discover), ("extract_people", extract_people),
                      ("enrich_profiles", enrich_profiles), ("identity_lookup", identity_lookup),
+                     ("save_photos", save_photos),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
                      ("build_index", build_index), ("export", export), ("fail", fail)]:
         g.add_node(name, _timed(name, fn))
@@ -1214,7 +1227,8 @@ def build_graph():
     g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
     g.add_edge("extract_people", "enrich_profiles")
     g.add_edge("enrich_profiles", "identity_lookup")
-    g.add_edge(["identity_lookup", "analyze_documents"], "summarize")  # join: waits for both branches
+    g.add_edge("identity_lookup", "save_photos")
+    g.add_edge(["save_photos", "analyze_documents"], "summarize")  # join: waits for both branches
     g.add_edge("summarize", "build_index")
     g.add_edge("build_index", "export")
     g.add_edge("export", END)

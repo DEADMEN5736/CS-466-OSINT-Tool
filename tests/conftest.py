@@ -45,3 +45,11 @@ def _no_identity_lookups(monkeypatch):
 
     monkeypatch.setattr(identities, "ORCID_ON", False)
     monkeypatch.setattr(identities, "GRAVATAR_ON", False)
+
+
+@pytest.fixture(autouse=True)
+def _photos_in_tmp(monkeypatch, tmp_path):
+    """Photo copies go to a temp folder, never the real output/photos."""
+    from osint import photos
+
+    monkeypatch.setattr(photos, "photo_dir", lambda: tmp_path / "photos")

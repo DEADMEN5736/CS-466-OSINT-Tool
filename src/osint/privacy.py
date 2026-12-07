@@ -16,7 +16,7 @@ EMAIL_ANY = re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.
 PHONE_ANY = re.compile(r"(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-](\d{4})\b")
 
 PERSON_FIELDS_MASKED = ("email", "email_inferred", "phone")
-PERSON_FIELDS_REMOVED = ("photo_url", "social_links", "profile_url", "location")
+PERSON_FIELDS_REMOVED = ("photo_url", "photo_file", "photo_source", "social_links", "profile_url", "location")
 
 
 def mask_email(text: str) -> str:
@@ -62,7 +62,8 @@ def redact_state(state: dict) -> dict:
 def purge_old_runs(output_dir: Path, days: float) -> list[str]:
     """Delete saved reports, run files and RAG indexes older than `days` (0 or less: keep everything).
 
-    Only files this tool creates are touched: output/osint_*.{xlsx,json} and output/indexes/*.
+    Only files this tool creates are touched: output/osint_*.{xlsx,docx,json}, output/indexes/* and the
+    photo copies in output/photos (a photo a recent run still uses is newer: reuse refreshes its time).
     Caches expire on their own and are left alone.
     """
     if days <= 0:
@@ -70,11 +71,12 @@ def purge_old_runs(output_dir: Path, days: float) -> list[str]:
     cutoff = time.time() - days * 86400
     removed = []
     out = Path(output_dir)
-    for f in list(out.glob("osint_*.xlsx")) + list(out.glob("osint_*.json")):
+    photos = list((out / "photos").glob("*")) if (out / "photos").is_dir() else []
+    for f in list(out.glob("osint_*.xlsx")) + list(out.glob("osint_*.docx")) + list(out.glob("osint_*.json")) + photos:
         try:
             if f.stat().st_mtime < cutoff:
                 f.unlink()
-                removed.append(f.name)
+                removed.append(f"photos/{f.name}" if f.parent.name == "photos" else f.name)
         except OSError:
             pass
     idx = out / "indexes"

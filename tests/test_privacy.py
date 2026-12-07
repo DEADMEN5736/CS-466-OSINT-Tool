@@ -39,3 +39,25 @@ def test_purge_old_runs(tmp_path):
     removed = purge_old_runs(tmp_path, 7)
     assert sorted(removed) == ["indexes/x_1", "osint_x_1.json"]
     assert new.exists() and other.exists() and not old.exists()       # only the tool's own files
+
+
+def test_purge_covers_word_reports_and_photo_copies(tmp_path):
+    (tmp_path / "photos").mkdir()
+    old_doc, old_photo, new_photo = (tmp_path / "osint_x_1.docx", tmp_path / "photos" / "a.jpg",
+                                     tmp_path / "photos" / "b.jpg")
+    for f in (old_doc, old_photo, new_photo):
+        f.write_bytes(b"x")
+    ten_days = time.time() - 10 * 86400
+    for p in (old_doc, old_photo):
+        os.utime(p, (ten_days, ten_days))
+    assert sorted(purge_old_runs(tmp_path, 7)) == ["osint_x_1.docx", "photos/a.jpg"]
+    assert new_photo.exists()
+
+
+def test_redacted_copy_drops_photo_files():
+    from osint.privacy import redact_state
+
+    out = redact_state({"employees": [{"name": "Ann Lee", "photo_url": "u", "photo_file": "f.jpg",
+                                       "photo_source": "gravatar", "source_url": "s"}]})
+    e = out["employees"][0]
+    assert not any(e.get(k) for k in ("photo_url", "photo_file", "photo_source"))

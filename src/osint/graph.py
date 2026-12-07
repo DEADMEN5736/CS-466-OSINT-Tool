@@ -36,6 +36,8 @@ from langgraph.graph import END, START, StateGraph
 from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
+from .history import describe as describe_changes
+from .history import diff_runs, previous_run
 from .llm import USAGE, invoke_structured
 from .doc_meta import pdf_metadata
 from .enrich import extract_profile_contacts, merge_people
@@ -106,6 +108,7 @@ class ReconState(TypedDict, total=False):
     summary: dict
     report_path: str
     llm_usage: str
+    changes: dict
     status: Literal["ok", "failed"]
 
 
@@ -605,17 +608,26 @@ def export(state: ReconState) -> dict:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = (state.get("scope_domain") or "target").replace(".", "_")
     path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
+    changes, change_log = {}, []
+    try:  # compare with the previous saved run of the same domain
+        prev = previous_run(SETTINGS.output_dir, state.get("scope_domain", ""))
+        if prev:
+            changes = diff_runs(prev, {**state, "saved_at": stamp})
+            change_log = [describe_changes(changes)]
+    except Exception as e:  # history is a bonus; never block the report
+        change_log = [f"Run comparison skipped: {e}"]
     try:
-        write_report({**state, "llm_usage": USAGE.describe()}, path)
+        write_report({**state, "llm_usage": USAGE.describe(), "changes": changes}, path)
     except Exception as e:
         return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
-    result = {"report_path": str(path), "llm_usage": USAGE.describe()}
+    result = {"report_path": str(path), "llm_usage": USAGE.describe(), "changes": changes}
     try:  # full results as JSON so a run can be replayed in the UI without any API calls
         save_run({**state, **result}, path.with_suffix(".json"))
     except Exception as e:
         return {**result, "errors": [f"Could not save run JSON: {e}"],
                 "log": [USAGE.describe(), f"Report written to {path}"]}
-    return {**result, "log": [USAGE.describe(), _http_stats(), f"Report written to {path} (+ .json for replay)"]}
+    return {**result, "log": [USAGE.describe(), _http_stats(), *change_log,
+                              f"Report written to {path} (+ .json for replay)"]}
 
 
 def fail(state: ReconState) -> dict:

@@ -124,6 +124,12 @@ with report_tab:
             color = {"high": "🔴", "medium": "🟠", "low": "🟢"}.get(sec.get("spoofability"), "⚪")
             st.markdown(f"**Email:** {sec['provider']} · **Spoofability:** {color} {sec['spoofability'].upper()} "
                         f"(SPF `{sec['spf']['all']}`, DMARC `{sec['dmarc']['policy']}`)")
+        ch = result.get("changes") or {}
+        if ch:
+            st.markdown(f"**Since last scan ({ch.get('previous_saved_at')}):** "
+                        f"+{len(ch.get('people_added', []))} / −{len(ch.get('people_removed', []))} people · "
+                        f"{len(ch.get('people_changed', []))} changed fields · "
+                        f"+{len(ch.get('documents_added', []))} documents")
 
         tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Email security", "Crawl log", "Errors"])
         with tabs[0]:

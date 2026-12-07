@@ -152,6 +152,20 @@ def write_report(state: dict, path: Path) -> Path:
              (d.get("metadata") or {}).get("created"), d.get("url")] for d in docs],
            [30, 18, 12, 50, 70, 8, 10, 22, 28, 16, 60])
 
+    ch = state.get("changes") or {}
+    if ch:
+        rows = [["Person added", n, "", ""] for n in ch.get("people_added", [])]
+        rows += [["Person removed", n, "", ""] for n in ch.get("people_removed", [])]
+        rows += [["Person changed", f"{c['name']} ({c['field']})", c["old"], c["new"]]
+                 for c in ch.get("people_changed", [])]
+        rows += [["Document added", u, "", ""] for u in ch.get("documents_added", [])]
+        rows += [["Document removed", u, "", ""] for u in ch.get("documents_removed", [])]
+        rows += [["Email security", c["field"], c["old"], c["new"]] for c in ch.get("email_security_changes", [])]
+        ws_ch = _sheet(wb, "Changes", ["Change", "Item", "Before", "After"], rows or [["No changes", "", "", ""]],
+                       [18, 60, 35, 35])
+        ws_ch.append([])
+        ws_ch.append([f"Compared with the run saved at {ch.get('previous_saved_at')}"])
+
     _sheet(wb, "Crawl Log", ["URL", "Purpose", "Status", "Items found"],
            [[p["url"], p["purpose"], p["status"], p["found"]] for p in state.get("pages_visited", [])],
            [80, 12, 18, 12])

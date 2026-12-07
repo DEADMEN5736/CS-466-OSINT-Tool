@@ -149,3 +149,16 @@ def test_use_local_model_respects_user_setting(monkeypatch):
     monkeypatch.setattr(rag, "_USER_OFFLINE", "0")
     monkeypatch.setattr(rag, "is_cached", lambda m: True)
     assert rag.use_local_model("cached/model") is False
+
+
+def test_people_matching_understands_acronyms_and_short_forms():
+    from osint.rag import acronyms, expand_query, people_matches
+
+    assert "ciso" in acronyms("Chief Information Security Officer, Blue Health")
+    assert "cio" in acronyms("Chief Information Officer (CIO)")
+    hay = "jo doe chief information security officer"
+    assert people_matches(["ciso"], hay, "Chief Information Security Officer") == 1
+    assert people_matches(["hr"], "ann human resources generalist", "Generalist") == 1
+    assert people_matches(["it"], "john smith with", "Lecturer") == 0  # never inside other words
+    assert "information security officer" in expand_query("Who is the CISO?")
+    assert expand_query("Who is the dean?") == "Who is the dean?"

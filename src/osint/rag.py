@@ -121,6 +121,43 @@ def use_local_model(model: str) -> bool:
     return cached
 
 
+_MINOR = {"of", "and", "for", "the", "in", "to", "&"}
+# short forms people type that are not the initials of the title they stand for
+ALIASES = {"hr": "human resources", "it": "information technology", "vp": "vice president",
+           "avp": "assistant vice president", "helpdesk": "help desk", "infosec": "information security",
+           "sysadmin": "systems administrator", "dba": "database administrator", "ciso": "information security officer"}
+
+
+def acronyms(title: str) -> set[str]:
+    """Initialisms of each part of a title: 'Chief Information Security Officer, Foxhole' -> {'ciso', ...}."""
+    out = set()
+    for part in re.split(r"[,;/()|\u2013\u2014-]+", title or ""):
+        words = [w for w in re.findall(r"[A-Za-z]+", part) if w.lower() not in _MINOR]
+        if len(words) >= 2:
+            out.add("".join(w[0] for w in words).lower())
+    return out
+
+
+def expand_query(query: str) -> str:
+    """Append the long form of short forms in the query, so 'CISO' also finds 'information security officer'."""
+    extra = [ALIASES[w] for w in re.findall(r"[a-z]+", query.lower()) if w in ALIASES]
+    return f"{query} ({'; '.join(extra)})" if extra else query
+
+
+def people_matches(words: list[str], hay: str, title: str = "") -> int:
+    """How many query words a person row matches: substrings, title initialisms (CISO, CIO) and aliases (HR)."""
+    initials = acronyms(title)
+
+    def hit(w: str) -> bool:
+        if w in ALIASES and ALIASES[w] in hay:
+            return True
+        if len(w) <= 2:  # "it", "hr": whole words only, never inside "smith" or "with"
+            return w in re.findall(r"[a-z0-9]+", hay)
+        return w in hay or w in initials
+
+    return sum(hit(w) for w in words)
+
+
 @lru_cache(maxsize=1)
 def _embeddings():
     from langchain_huggingface import HuggingFaceEmbeddings
@@ -405,7 +442,7 @@ class ReconQA:
         @tool
         def search_documents(query: str) -> str:
             """Semantic search over the target's handbooks, policies and crawled pages. Returns text excerpts with source URLs."""
-            hits = search(index_path, query, k=4)  # dense + BM25 fused by RRF, optional reranker
+            hits = search(index_path, expand_query(query), k=4)  # dense + BM25 fused by RRF, optional reranker
             if not hits:
                 return "No matching passages."
             # keep tool output small: Groq's free tier caps each request at ~8k tokens
@@ -415,13 +452,14 @@ class ReconQA:
         @tool
         def find_people(query: str) -> str:
             """Find people or role mailboxes whose name, title, department or email contains any word of the query
-            (e.g. 'dean', 'cybersecurity', 'help desk', 'Byerly'). Returns matching rows."""
-            words = [w for w in re.findall(r"[a-z0-9@.'-]+", query.lower()) if len(w) > 2 and w not in STOPWORDS]
+            (e.g. 'dean', 'cybersecurity', 'help desk', 'CISO', 'HR', 'Byerly'). Returns matching rows."""
+            words = [w for w in re.findall(r"[a-z0-9@.'-]+", query.lower())
+                     if (len(w) > 2 or w in ALIASES) and w not in STOPWORDS]
             words = words or [query.lower().strip()]
             scored = []
             for p in people:
                 hay = " ".join(str(p.get(k) or "") for k in ("name", "title", "department", "email", "affiliation")).lower()
-                hits = sum(w in hay for w in words)
+                hits = people_matches(words, hay, p.get("title") or "")
                 if hits:
                     scored.append((hits, f"- {p['name']} | {p.get('title') or ''} | {p.get('department') or ''} | "
                                          f"{p.get('email') or ''} | {p.get('phone') or ''} | {p.get('affiliation', 'employee')} | "
@@ -429,7 +467,7 @@ class ReconQA:
                                          f"(source: {p['source_url']})"))
             for r in roles:
                 hay = " ".join(str(r.get(k) or "") for k in ("label", "email")).lower()
-                hits = sum(w in hay for w in words)
+                hits = people_matches(words, hay, r.get("label") or "")
                 if hits:
                     scored.append((hits, f"- ROLE {r['label']} | {r.get('email') or ''} | {r.get('phone') or ''} "
                                          f"(source: {r['source_url']})"))
@@ -468,14 +506,19 @@ class ReconQA:
     def search_only(self, question: str, why: str) -> dict:
         """Answer without an LLM: the best passages and matching people, with their sources."""
         # without a model to skip them, table-of-contents chunks (dot leaders) would crowd out real text
-        hits = [d for d in search(self.index_dir, question, k=12) if not is_toc_chunk(d.page_content)][:4]
+        hits = [d for d in search(self.index_dir, expand_query(question), k=12)
+                if not is_toc_chunk(d.page_content)][:4]
         people = self.find_people.invoke({"query": question})
+        people_part = "**People:**\n" + people if people and people != "No matching people." else ""
+        who = bool(re.match(r"\s*(who|whom|whose|which (person|people|staff))\b", question, re.I))
         parts = [f"*{why} These are the most relevant passages and people rows; no model wrote this answer.*"]
+        if who and people_part:  # a "who" question is answered by the people rows, so they come first
+            parts.append(people_part)
         if hits:
             parts += [f"**[{i + 1}]** {d.page_content[:500].strip()}  \n(source: {d.metadata.get('source')})"
                       for i, d in enumerate(hits)]
-        if people and people != "No matching people.":
-            parts.append("**People:**\n" + people)
+        if people_part and not who:
+            parts.append(people_part)
         return {"answer": "\n\n".join(parts), "tool_calls": [{"tool": "search_documents", "query": question},
                                                                {"tool": "find_people", "query": question}]}
 

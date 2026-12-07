@@ -133,6 +133,31 @@ def rate_spoofability(spf: dict, dmarc: dict) -> tuple[str, list[str]]:
     return rating, reasons
 
 
+def hardening_steps(spf: dict, dmarc: dict) -> list[str]:
+    """The fixes this domain actually needs, in the order to make them (none for a hardened domain)."""
+    steps = []
+    policy = dmarc.get("policy")
+    if not dmarc.get("record"):
+        steps.append("Publish a DMARC record (start with p=none and a rua= report address, then move to p=reject).")
+    elif policy == "none":
+        steps.append("Move DMARC from p=none to p=quarantine, then p=reject, once the aggregate reports are clean.")
+    elif policy == "quarantine":
+        steps.append("Move DMARC from p=quarantine to p=reject after reviewing the aggregate reports.")
+    if dmarc.get("record") and (dmarc.get("pct") or 100) < 100:
+        steps.append(f"Raise DMARC pct from {dmarc['pct']} to 100.")
+    if dmarc.get("record") and not dmarc.get("rua"):
+        steps.append("Add a rua= address to DMARC so spoofing attempts are reported.")
+    if not spf.get("record"):
+        steps.append("Publish an SPF record listing the real senders and ending with -all.")
+    elif spf.get("all") in ("+all", "?all", None):
+        steps.append(f"End SPF with -all instead of {spf.get('all') or 'no all mechanism'}.")
+    elif spf.get("all") == "~all":
+        steps.append("Tighten SPF from ~all to -all once every legitimate sender is listed.")
+    if spf.get("multiple"):
+        steps.append("Merge the multiple SPF records into one (more than one makes SPF fail).")
+    return steps
+
+
 def email_security(domain: str) -> dict:
     """Full posture for a registered domain. Raises DNSLookupError if DNS is unreachable."""
     mx_raw = doh_query(domain, "MX")

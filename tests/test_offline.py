@@ -963,3 +963,26 @@ def test_crawler_retry_after_header():
     assert _retry_after("9999", 2) == 30
     assert _retry_after("Wed, 21 Oct 2026 07:28:00 GMT", 2) == 2
     assert _retry_after(None, 4) == 4
+
+
+def test_email_hardening_steps_fit_the_actual_records():
+    from osint.tools.dns_recon import hardening_steps, parse_dmarc, parse_spf
+
+    strict_spf = parse_spf(["v=spf1 include:_spf.google.com -all"])
+    quarantine = parse_dmarc(["v=DMARC1; p=quarantine; rua=mailto:d@x.edu"])
+    steps = hardening_steps(strict_spf, quarantine)
+    assert steps == ["Move DMARC from p=quarantine to p=reject after reviewing the aggregate reports."]
+    assert not any("SPF" in s for s in steps)  # SPF already ends with -all: don't tell the client to fix it
+    assert hardening_steps(strict_spf, parse_dmarc(["v=DMARC1; p=reject; rua=mailto:d@x.edu"])) == []
+    weak = hardening_steps(parse_spf(["v=spf1 ?all"]), parse_dmarc(["v=DMARC1; p=reject; pct=50"]))
+    assert any("pct" in s for s in weak) and any("rua=" in s for s in weak) and any("?all" in s for s in weak)
+
+
+def test_spoofing_finding_recommendation_uses_hardening_steps():
+    from osint import analysis
+    from osint.tools.dns_recon import parse_dmarc, parse_spf
+
+    sec = {"domain": "x.edu", "spoofability": "medium", "reasons": [], "senders": [],
+           "spf": parse_spf(["v=spf1 -all"]), "dmarc": parse_dmarc(["v=DMARC1; p=quarantine; rua=mailto:a@x.edu"])}
+    f = analysis.baseline_findings({"employees": [], "email_security": sec})[0]
+    assert "p=reject" in f["recommendation"] and "SPF" not in f["recommendation"]

@@ -12,6 +12,8 @@ import re
 import unicodedata
 from collections import Counter
 
+from .tools.dns_recon import hardening_steps
+
 EMAIL_FIND_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
@@ -426,8 +428,8 @@ def baseline_findings(state: dict) -> list[dict]:
             "severity": sev, "category": "email security", "source": "automated check",
             "evidence": f"SPF: {sec['spf'].get('record') or 'missing'} | DMARC: {sec['dmarc'].get('record') or 'missing'}. "
                         + " ".join(sec.get("reasons", [])),
-            "recommendation": "Move DMARC to p=reject with pct=100 after monitoring reports; end SPF with -all."
-                              if sec["spoofability"] != "low" else "Keep monitoring DMARC aggregate reports.",
+            "recommendation": " ".join(hardening_steps(sec.get("spf") or {}, sec.get("dmarc") or {}))
+                              or "Keep monitoring DMARC aggregate reports.",
         })
         if sec.get("senders"):
             out.append({

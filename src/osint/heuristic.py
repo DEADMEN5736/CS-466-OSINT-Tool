@@ -106,17 +106,83 @@ def people_from_cards(html: str) -> list[dict]:
     return out
 
 
+ROLE_HINT = re.compile(r"^(help|service|support|info|office|admin|contact|hr|it|tech|desk|dean|president|"
+                       r"provost|center|centre|dept|department|team|staff|security|police|payroll|benefits|"
+                       r"finance|records|registrar|admissions|alumni|media|news|web)", re.I)
+
+
+def _looks_personal(label: str, local: str) -> bool:
+    """A label that is a person's name matching the address (accents and all)."""
+    words = label.split()
+    if not 2 <= len(words) <= 4 or not all(w[:1].isupper() for w in words):
+        return False
+    from .media import _norm
+
+    last = re.sub(r"[^a-z]", "", _norm(words[-1]))
+    return len(last) >= 3 and last[:4] in local
+
+
+def role_contacts(html: str, people: list[dict]) -> list[dict]:
+    """Shared mailboxes on the page (helpdesk@, president@, centerfor...@) that belong to no listed person,
+    labelled by the link text or the nearest heading above them."""
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "html.parser")
+    for t in soup(["script", "style", "nav", "header", "footer", "noscript"]):
+        t.decompose()
+    taken = {(p.get("email") or "").lower() for p in people}
+    found = []  # (email, node) in page order: visible addresses and mailto: links
+    for node in soup.find_all(string=EMAIL):
+        found += [(e, node) for e in EMAIL.findall(str(node))]
+    for a in soup.find_all("a", href=re.compile(r"^mailto:", re.I)):
+        addr = a["href"][7:].split("?")[0].strip()
+        if EMAIL.fullmatch(addr):
+            found.append((addr, a))
+    out, seen = [], set()
+    for email, node in found:
+        email = email.lower().rstrip(".")
+        if email in taken or email in seen:
+            continue
+        if any(_email_matches(p["name"], email) for p in people):
+            continue  # a person's own address that their card did not show
+        local = email.split("@")[0]
+        if not ROLE_HINT.search(local) and "." not in local and len(local) <= 8:
+            continue  # looks like a personal handle (jdoe@), not a role mailbox
+        seen.add(email)
+        label = None
+        link = node if getattr(node, "name", None) == "a" else node.find_parent("a")
+        link_text = _clean(link.get_text(" ", strip=True)) if link else ""
+        if link_text and not EMAIL.fullmatch(link_text):
+            label = link_text
+        if not label:
+            head = node.find_previous(["h1", "h2", "h3", "h4", "strong", "b"])
+            label = _clean(head.get_text(" ", strip=True)) if head else ""
+            if not label or is_name(label):
+                label = ""
+        if label and _looks_personal(label, local):
+            continue  # 'Juan Ríos Vega' -> jriosvega@: a person, not a role mailbox
+        out.append({"label": (label or local.replace(".", " ").title())[:80], "email": email, "phone": None})
+    return out
+
+
 def page_extraction(html: str):
     """The cards as a PageExtraction, the same shape the LLM returns (None when the page has no cards)."""
-    from .models import Employee, PageExtraction
+    from .models import Employee, PageExtraction, RoleContact
 
+    cards = people_from_cards(html)
     people = []
-    for p in people_from_cards(html):
+    for p in cards:
         try:
             people.append(Employee(**p))
         except ValueError:  # e.g. a malformed email: keep the person without it
             people.append(Employee(**{**p, "email": None, "phone": None}))
-    return PageExtraction(employees=people) if people else None
+    roles = []
+    for r in role_contacts(html, cards):
+        try:
+            roles.append(RoleContact(**r))
+        except ValueError:
+            pass
+    return PageExtraction(employees=people, role_contacts=roles) if people or roles else None
 
 
 # ----------------------------------------------------------------------------- documents

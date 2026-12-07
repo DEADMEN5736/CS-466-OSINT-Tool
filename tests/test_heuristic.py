@@ -90,3 +90,17 @@ def test_analyze_documents_keeps_documents_when_llm_fails(monkeypatch):
     assert len(out["documents"]) == 1 and out["documents"][0]["doc_type"] == "IT/security policy"
     assert out["pages_visited"][0]["status"].startswith("ok (keyword fallback")
     assert "read by keywords" in out["log"][0] and out["errors"]
+
+
+def test_role_mailboxes_are_kept_and_people_are_not():
+    html = """<main><h2>IT Services</h2>
+      <div><h3>Ann Lee</h3><p>Director</p><a href="mailto:alee@x.edu">alee@x.edu</a></div>
+      <div><h3>Bo Diaz</h3><p>Analyst</p></div>
+      <h2>Get help</h2><p>Email <a href="mailto:helpdesk@x.edu">the Help Desk</a> or servicedesk@x.edu.</p>
+      <p><a href="mailto:bdiaz@x.edu">Bo's address</a></p>
+      <h3>Juan Ríos Vega</h3><p>jriosvega@x.edu</p>
+      <p>jq7@x.edu</p></main>"""
+    out = heuristic.page_extraction(html)
+    roles = {r.email: r.label for r in out.role_contacts}
+    assert roles == {"helpdesk@x.edu": "the Help Desk", "servicedesk@x.edu": "Get help"}
+    # Ann's own address stays on Ann; Bo's and Juan's addresses are people's, jq7@ a personal handle

@@ -21,7 +21,7 @@ validate_input ──(invalid)────────────────�
      │ (needs search)                           │
 resolve_target ──(no website found)─────────────┼──────► fail
      │                                          │
-     └─────────────► infra_recon ◄──────────────┘   (DNS: MX / SPF / DMARC)
+     └─────────────► infra_recon ◄──────────────┘   (DNS: MX / SPF / DMARC + CT-log subdomains)
                          │
                       discover ──(nothing found)──────┐
             ┌────────────┴────────────┐               │
@@ -45,7 +45,7 @@ Q&A agent (create_agent + tools + memory)
 | `validate_input` | Guardrail: requires an authorization acknowledgement, validates the address, checks API keys | – |
 | `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
 | `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target | ✅ |
-| `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating** | – |
+| `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating**. **Tool 6:** Certificate Transparency logs (crt.sh) list every hostname with a public TLS certificate; hosts are tagged (remote access, non-production, SSO, mail ...) | Each lookup is optional: a failure is logged and the run continues |
 | `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs. **Listing pages** (staff, team, directory) are preferred over one-page-per-person profile folders, which enrichment covers without LLM calls | – |
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output). Photos, social links and profile links are then matched to each person from the page's HTML (`media.py`) | ✅ |
 | `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
@@ -133,6 +133,7 @@ python -m pytest -q
 | Org Social Accounts | The organization's own LinkedIn/X/Facebook/YouTube accounts found on its pages |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
 | Email Security | MX hosts and provider, SPF/DMARC records, spoofability rating with reasons, third-party senders |
+| Subdomains | Every hostname from Certificate Transparency logs, interesting ones first, with why they matter |
 | Documents | Handbook/policy title, type, sensitivity, summary, security-relevant items, URL |
 | Crawl Log | Every URL fetched, why, and the outcome |
 
@@ -174,6 +175,7 @@ src/
       geocode.py      OpenStreetMap Nominatim + Overpass
       search.py       Tavily web search
       dns_recon.py    MX/SPF/DMARC via DNS-over-HTTPS, spoofability rating
+      subdomains.py   passive subdomain discovery from Certificate Transparency (crt.sh)
       crawler.py      Scoped, polite fetcher; sitemap/link discovery; HTML/PDF text
 tests/test_offline.py
 ```
@@ -186,7 +188,8 @@ tests/test_offline.py
 - Inferred emails are pattern guesses, kept in their own column. Common surnames may in reality use numbered variants (e.g. `dhamilton1@`).
 - Two different people with the same first and last name would be merged into one row.
 - RAG answers can only cover what the crawl collected. With a small page budget, a department's page may not have been fetched, and the agent will then say so rather than guess.
-- Possible additions: certificate-transparency subdomain enumeration, PDF metadata extraction, a Postgres-backed history of runs with diffs between scans, and an MCP server exposing the tools.
+- CT-log hostnames are only names on certificates: some may no longer resolve, and hosts behind wildcard certificates stay hidden. The tool never probes them.
+- Possible additions: a Postgres-backed run history and an MCP server exposing the tools.
 
 ## Acknowledgements
 - Built with LangChain, LangGraph, Groq, Tavily, OpenStreetMap (Nominatim/Overpass, © OpenStreetMap contributors), BeautifulSoup, pypdf, openpyxl and Streamlit, Chroma and sentence-transformers.

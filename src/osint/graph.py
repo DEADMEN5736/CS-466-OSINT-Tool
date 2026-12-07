@@ -71,6 +71,7 @@ from .tools.crawler import (
     score_url,
 )
 from .tools.dns_recon import DNSLookupError, email_security
+from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
 from .tools.search import SearchError, web_search
 
@@ -89,6 +90,7 @@ class ReconState(TypedDict, total=False):
     target: dict
     scope_domain: str
     email_security: dict
+    subdomains: dict
     # discovery
     people_urls: list[str]
     doc_urls: list[str]
@@ -227,16 +229,33 @@ def resolve_target(state: ReconState) -> dict:
 
 
 def infra_recon(state: ReconState) -> dict:
-    """Passive DNS: mail provider, SPF/DMARC policy, third-party senders, spoofability rating."""
+    """Passive infrastructure recon: DNS email posture + subdomains from Certificate Transparency.
+
+    Both lookups go to third-party public services (DNS resolvers, crt.sh), never to the target.
+    Each is optional - a failure is logged and the run continues.
+    """
     domain = registered_domain(state["target"]["website"])
+    out: dict[str, Any] = {"errors": [], "log": []}
     try:
         sec = email_security(domain)
+        out["email_security"] = sec
+        out["log"].append(f"Email: {sec['provider']}; SPF {sec['spf']['all'] or 'missing'}; "
+                          f"DMARC {sec['dmarc']['policy'] or 'missing'} -> spoofability {sec['spoofability'].upper()}; "
+                          f"{len(sec['senders'])} authorized third-party senders.")
     except DNSLookupError as e:
-        return {"email_security": {}, "errors": [str(e)], "log": ["Email security lookup failed."]}
-    return {"email_security": sec,
-            "log": [f"Email: {sec['provider']}; SPF {sec['spf']['all'] or 'missing'}; "
-                    f"DMARC {sec['dmarc']['policy'] or 'missing'} -> spoofability {sec['spoofability'].upper()}; "
-                    f"{len(sec['senders'])} authorized third-party senders."]}
+        out["email_security"] = {}
+        out["errors"].append(str(e))
+        out["log"].append("Email security lookup failed.")
+    try:
+        subs = enumerate_subdomains(domain)
+        out["subdomains"] = subs
+        out["log"].append(f"Certificate Transparency: {subs['count']} hostnames, "
+                          f"{len(subs['interesting'])} interesting (remote access, SSO, non-production...).")
+    except SubdomainError as e:
+        out["subdomains"] = {}
+        out["errors"].append(str(e))
+        out["log"].append("Subdomain lookup (crt.sh) unavailable - skipped.")
+    return out
 
 
 def discover(state: ReconState) -> dict:

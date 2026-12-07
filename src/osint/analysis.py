@@ -202,6 +202,23 @@ def baseline_findings(state: dict) -> list[dict]:
                 "recommendation": "Review that every included sender is still needed; attackers can impersonate "
                                   "these vendors' notifications in phishing pretexts.",
             })
+    subs = state.get("subdomains") or {}
+    by_tag: dict[str, list[str]] = {}
+    for h in subs.get("interesting", []):
+        for t in h["tags"]:
+            by_tag.setdefault(t, []).append(h["host"])
+    exposed = {t: hosts for t, hosts in by_tag.items()
+               if t in ("remote access", "non-production", "administration", "CI/CD", "source code", "database")}
+    if exposed:
+        out.append({
+            "title": "Sensitive hostnames listed in Certificate Transparency logs",
+            "severity": "medium" if {"remote access", "non-production"} & exposed.keys() else "low",
+            "category": "infrastructure", "source": "automated check",
+            "evidence": "; ".join(f"{t}: {', '.join(sorted(h)[:6])}{' ...' if len(h) > 6 else ''}"
+                                  for t, h in sorted(exposed.items())),
+            "recommendation": "Confirm each host is meant to be internet-facing; put remote-access and "
+                              "non-production systems behind VPN/SSO with MFA, and decommission stale hosts.",
+        })
     if fmt.get("pattern") and fmt.get("confidence", 0) >= 0.5:
         out.append({
             "title": "Predictable email address format",

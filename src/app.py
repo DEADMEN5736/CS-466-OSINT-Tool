@@ -131,7 +131,7 @@ with report_tab:
                         f"{len(ch.get('people_changed', []))} changed fields · "
                         f"+{len(ch.get('documents_added', []))} documents")
 
-        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Email security", "Crawl log", "Errors"])
+        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors"])
         with tabs[0]:
             st.write(s.get("executive_summary", ""))
             icons = {"critical": "🟥", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪"}
@@ -185,6 +185,13 @@ with report_tab:
                 if sec.get("senders"):
                     st.markdown("**Services allowed to send as this domain:**\n" +
                                 "\n".join(f"- {s}" for s in sec["senders"]))
+            subs = result.get("subdomains") or {}
+            st.subheader(f"Subdomains from Certificate Transparency ({subs.get('count', 0)})")
+            if subs.get("hosts"):
+                st.dataframe(pd.DataFrame([{"host": h["host"], "why interesting": ", ".join(h["tags"])}
+                                           for h in subs["hosts"]]), use_container_width=True, hide_index=True)
+            else:
+                st.write("Not available (crt.sh unreachable or no certificates).")
         with tabs[5]:
             st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
         with tabs[6]:

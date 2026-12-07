@@ -75,6 +75,9 @@ def write_report(state: dict, path: Path) -> Path:
         ("RAG index", f"{state.get('index_chunks', 0)} chunks at {state.get('index_path')}" if state.get("index_path") else "not built"),
         ("Email provider", (state.get("email_security") or {}).get("provider", "unknown")),
         ("Email spoofability", ((state.get("email_security") or {}).get("spoofability") or "unknown").upper()),
+        ("Subdomains (CT logs)", f"{(state.get('subdomains') or {}).get('count', 0)} hostnames, "
+                                 f"{len((state.get('subdomains') or {}).get('interesting', []))} interesting"
+                                 if state.get("subdomains") else "not available"),
         ("Email format", summary.get("email_format") or fmt.get("description") or "Not determined"),
         ("", ""),
         ("Executive summary", summary.get("executive_summary", "")),
@@ -151,6 +154,11 @@ def write_report(state: dict, path: Path) -> Path:
                                                      (d.get("metadata") or {}).get("producer")]))),
              (d.get("metadata") or {}).get("created"), d.get("url")] for d in docs],
            [30, 18, 12, 50, 70, 8, 10, 22, 28, 16, 60])
+
+    subs = state.get("subdomains") or {}
+    if subs.get("hosts"):
+        _sheet(wb, "Subdomains", ["Host", "Why interesting"],
+               [[h["host"], ", ".join(h["tags"])] for h in subs["hosts"]], [50, 50])
 
     ch = state.get("changes") or {}
     if ch:

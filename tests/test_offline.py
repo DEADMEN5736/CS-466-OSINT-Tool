@@ -755,3 +755,42 @@ def test_exposure_score_is_explainable():
 def test_is_student(title, expected):
     from osint.analysis import is_student
     assert is_student(title) is expected
+
+
+def test_extract_people_runs_llm_calls_in_parallel_in_crawl_order(monkeypatch):
+    import threading
+    import time as _time
+
+    from osint import graph
+    from osint.models import Employee, PageExtraction
+    from osint.tools.crawler import FetchedPage
+
+    urls = [f"https://x.edu/p{i}" for i in range(4)]
+
+    class FakeFetcher:
+        def fetch_page(self, url):
+            return FetchedPage(url=url, content_type="html", text=f"Person {url[-1]} works here." + " " * 60,
+                               links=[], html="")
+
+    active, peak, lock = [0], [0], threading.Lock()
+
+    def slow_llm(schema, prompt):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        _time.sleep(0.15)
+        with lock:
+            active[0] -= 1
+        n = next(u[-1] for u in urls if u in prompt)
+        if n == "2":
+            raise RuntimeError("model down")
+        return PageExtraction(employees=[Employee(name=["Ann Lee", "Bo Diaz", "Cy Park", "Di Wong"][int(n)])])
+
+    monkeypatch.setattr(graph, "LLM_WORKERS", 3)
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: FakeFetcher())
+    monkeypatch.setattr(graph, "invoke_structured", slow_llm)
+    out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu", "people_urls": urls})
+    assert peak[0] > 1                                            # calls overlapped
+    assert [v["url"] for v in out["pages_visited"]] == urls       # log stays in crawl order
+    assert [v["status"] for v in out["pages_visited"]] == ["ok", "ok", "llm error", "ok"]
+    assert [e["name"] for e in out["employees"]] == ["Ann Lee", "Bo Diaz", "Di Wong"]

@@ -124,6 +124,7 @@ Q&A agent (create_agent + tools + memory)
   - On malformed tool calls (HTTP 400) it moves to the fallback model, then to JSON-schema mode.
   - gpt-oss models run with `reasoning_effort=low`, which cut reasoning tokens by about 95% in testing.
   - Optionally, a **local model** via Ollama (`OSINT_LOCAL_MODEL`) is the last fallback for both extraction and the Q&A agent, so a demo never stalls when every Groq quota is spent.
+  - **Parallel LLM calls across models:** pages are still crawled one at a time (politeness), but the LLM calls for fetched pages and documents run concurrently (`OSINT_LLM_WORKERS`, default 3). Because each Groq model has its own token budget, a call that would wait on the primary model spills over to the fallback or reserve model, so all budgets are used at once instead of queueing behind one. Results are merged in crawl order, so output and the crawl log are the same as a sequential run.
   - Identical prompts are answered from a 24-hour **LLM cache**, so a re-run of the same site spends almost no quota.
   - The report's Summary sheet shows LLM usage.
 - Missing API keys are reported up front.
@@ -229,6 +230,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `OSINT_LOCAL_MODEL` | *(empty)* | Optional local model served by Ollama (e.g. `qwen2.5:7b`), tried after every Groq model, with no quota or rate limit. Needs Ollama running and `pip install langchain-ollama`; skipped (with the reason shown in the UI sidebar) otherwise. `OLLAMA_BASE_URL` defaults to `http://localhost:11434` |
+| `OSINT_LLM_WORKERS` | `3` | Concurrent LLM calls in people extraction and document analysis. `1` = sequential |
 | `OSINT_RENDER_JS` | `0` | Render JavaScript-only pages in headless Chromium (needs `pip install playwright` and `python -m playwright install chromium`). `OSINT_RENDER_TIMEOUT` (seconds, default 20) limits each render |
 | `OSINT_WAYBACK_CHECK` | `12` | Archived people/document URLs re-checked on the live site per run to find removed-but-archived pages; 0 disables the web archive check |
 | `OSINT_RERANK_MODEL` | *(empty)* | Cross-encoder that re-orders the top `OSINT_RERANK_POOL` (12) hybrid results for the Q&A agent, e.g. `cross-encoder/ms-marco-MiniLM-L-6-v2`. Off by default: measured gain on the Bradley eval set was negligible |

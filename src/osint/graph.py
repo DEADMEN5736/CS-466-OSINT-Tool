@@ -29,6 +29,7 @@ import operator
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict
@@ -47,7 +48,7 @@ from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
-from .llm import USAGE, invoke_structured
+from .llm import LLM_WORKERS, USAGE, invoke_structured
 from .doc_meta import pdf_metadata
 from .office import OfficeError, office_metadata, office_to_text
 from .enrich import extract_profile_contacts, merge_people
@@ -520,6 +521,34 @@ List EVERY real person from the page, including advisory boards, trustees and af
 accordingly). Skip headings that are not people. Copy contact details only as written on the page."""
 
 
+def _extract_page(org: str, page, text: str) -> tuple[PageExtraction | None, str, list[str]]:
+    """LLM extraction for one page plus the recall retry: (result, recall note, errors). Thread-safe."""
+    errors: list[str] = []
+    try:
+        result: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
+            org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE))
+    except Exception as e:
+        return None, "", [f"LLM extraction failed on {page.url}: {e}"]
+    # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
+    # with the names the page itself uses as card headings and retry once if most were dropped.
+    note = ""
+    expected = analysis.name_headings(page.html)
+    missing = analysis.missed_names(expected, [e.name for e in result.employees])
+    if len(missing) >= 5 and len(missing) > len(expected) / 2:
+        try:
+            retry: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
+                org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE) + RECALL_HINT.format(
+                n=len(expected), names=fence("\n".join(missing[:60]), "name_list")))
+            known = {analysis.person_key(e.name) for e in result.employees}
+            extra = [e for e in retry.employees if analysis.person_key(e.name) not in known]
+            result.employees += extra
+            note = (f"{page.url}: {len(expected)} name headings, first pass "
+                    f"{len(expected) - len(missing)}, retry added {len(extra)}")
+        except Exception as e:
+            errors.append(f"Recall retry failed on {page.url}: {e}")
+    return result, note, errors
+
+
 def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
@@ -530,6 +559,11 @@ def extract_people(state: ReconState) -> dict:
     seen: set[str] = set()
     urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
     used = None
+    # Crawl sequentially (politeness), but run the LLM calls for already-fetched pages in parallel:
+    # each Groq model has its own token budget, so concurrent calls spill over to the fallback model
+    # instead of queueing behind the primary one.
+    jobs: list[tuple[Any, Any, dict]] = []  # (page, future, crawl-log entry filled in later)
+    pool = ThreadPoolExecutor(max_workers=LLM_WORKERS, thread_name_prefix="extract")
     while True:
         try:
             url = urls.send(used)
@@ -553,29 +587,19 @@ def extract_people(state: ReconState) -> dict:
         injections += [{"url": page.url, "snippet": s} for s in scan(page.text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
         text = focus_people_text(page.text, SETTINGS.max_page_chars)  # people-dense parts first
-        try:
-            result: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
-                org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE))
-        except Exception as e:
-            errors.append(f"LLM extraction failed on {url}: {e}")
-            visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
+        slot = {"url": page.url, "purpose": "people", "status": "ok", "found": 0}
+        visited.append(slot)  # keeps the crawl log in crawl order
+        jobs.append((page, pool.submit(_extract_page, org, page, text), slot))
+    pool.shutdown(wait=True)
+    for page, future, slot in jobs:  # results in crawl order, so runs stay reproducible
+        result, note, errs = future.result()
+        errors += errs
+        if note:
+            recall_retries.append(note)
+        if result is None:
+            slot["status"] = "llm error"
             continue
-        # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
-        # with the names the page itself uses as card headings and retry once if most were dropped.
-        expected = analysis.name_headings(page.html)
-        missing = analysis.missed_names(expected, [e.name for e in result.employees])
-        if len(missing) >= 5 and len(missing) > len(expected) / 2:
-            try:
-                retry: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
-                    org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE) + RECALL_HINT.format(
-                    n=len(expected), names=fence("\n".join(missing[:60]), "name_list")))
-                known = {analysis.person_key(e.name) for e in result.employees}
-                extra = [e for e in retry.employees if analysis.person_key(e.name) not in known]
-                result.employees += extra
-                recall_retries.append(f"{page.url}: {len(expected)} name headings, first pass "
-                                      f"{len(expected) - len(missing)}, retry added {len(extra)}")
-            except Exception as e:
-                errors.append(f"Recall retry failed on {url}: {e}")
+        url = page.url
         try:
             media, page_org_socials = associate_media(page.html, page.url, [e.name for e in result.employees])
         except Exception as e:  # media is enrichment only - never lose the people because of it
@@ -610,7 +634,7 @@ def extract_people(state: ReconState) -> dict:
             email, phone = analysis.verify_contact(rc.email, rc.phone, page.text)
             if email or phone:
                 roles.append(RoleContactRecord(label=rc.label, email=email, phone=phone, source_url=page.url).model_dump())
-        visited.append({"url": page.url, "purpose": "people", "status": "ok", "found": len(result.employees)})
+        slot["found"] = len(result.employees)
     log = [f"People extraction: {len(employees)} unique individuals, {len(roles)} role contacts "
            f"from {len(visited)} pages; {sum(1 for e in employees.values() if e.photo_url)} photos, "
            f"{sum(1 for e in employees.values() if e.social_links)} with social profiles, "
@@ -695,6 +719,8 @@ def analyze_documents(state: ReconState) -> dict:
     seen: set[str] = set()
     urls = _budgeted(state.get("doc_urls", []), state.get("doc_backup", []))
     used = None
+    jobs: list[tuple[Any, Any, Any, Any, dict]] = []  # (page, pages_read, metadata, future, log entry)
+    pool = ThreadPoolExecutor(max_workers=LLM_WORKERS, thread_name_prefix="docs")
     while True:
         try:
             url = urls.send(used)
@@ -727,18 +753,21 @@ def analyze_documents(state: ReconState) -> dict:
         used = True
         injections += [{"url": page.url, "snippet": s} for s in scan(text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
+        focused = focus_document_text(text, SETTINGS.max_page_chars)  # skip cover pages and TOCs
+        prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(focused, "document"), note=UNTRUSTED_NOTE)
+        slot = {"url": page.url, "purpose": "document", "status": "ok", "found": 1}
+        visited.append(slot)
+        jobs.append((page, pages_read, meta, pool.submit(invoke_structured, DocumentAnalysis, prompt), slot))
+    pool.shutdown(wait=True)
+    for page, pages_read, meta, future, slot in jobs:
         try:
-            focused = focus_document_text(text, SETTINGS.max_page_chars)  # skip cover pages and TOCs
-            prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(focused, "document"),
-                                       note=UNTRUSTED_NOTE)
-            result: DocumentAnalysis = invoke_structured(DocumentAnalysis, prompt)
+            result: DocumentAnalysis = future.result()
         except Exception as e:
-            errors.append(f"LLM document analysis failed on {url}: {e}")
-            visited.append({"url": url, "purpose": "document", "status": "llm error", "found": 0})
+            errors.append(f"LLM document analysis failed on {page.url}: {e}")
+            slot.update(status="llm error", found=0)
             continue
         docs.append(DocumentRecord(**result.model_dump(), url=page.url, file_type=page.content_type,
                                    pages_read=pages_read, metadata=meta).model_dump())
-        visited.append({"url": page.url, "purpose": "document", "status": "ok", "found": 1})
     relevant = [d for d in docs if d["doc_type"] != "other"]
     for d in docs:  # give indexed documents their real titles
         for c in corpus:

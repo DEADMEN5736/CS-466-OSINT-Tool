@@ -146,6 +146,9 @@ class TokenBudget:
             waited += sleep_for
 
 
+# Concurrent LLM calls per node. Each model has its own token budget, so with 2+ workers a page waiting
+# on the primary model's budget spills over to the fallback model instead of idling. 1 = sequential.
+LLM_WORKERS = max(1, int(os.getenv("OSINT_LLM_WORKERS", "3")))
 
 _budgets: dict[str, TokenBudget] = {}
 _budget_lock = threading.Lock()

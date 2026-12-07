@@ -60,3 +60,35 @@ def test_finished_run_renders(tmp_path):
     at.run()
     assert not at.exception
     assert any("T1589.002" in m.value for m in at.markdown)          # ATT&CK link on the finding
+
+
+def test_suggested_question_buttons_ask_the_agent(tmp_path, monkeypatch):
+    import json
+    from osint import rag
+
+    idx = tmp_path / "x_edu_1"
+    idx.mkdir()
+    (idx / "meta.json").write_text(json.dumps({"target": {"name": "X"}, "created": "2026-12-07", "chunks": 3,
+                                               "suggested_questions": ["Who runs IT?"]}))
+    monkeypatch.setattr(rag, "INDEX_ROOT", tmp_path)
+
+    asked = []
+
+    class FakeQA:
+        def __init__(self, path):
+            pass
+
+        def ask(self, q):
+            asked.append(q)
+            return {"answer": "Ann Lee.", "tool_calls": []}
+
+        def reset(self):
+            pass
+
+    monkeypatch.setattr(rag, "ReconQA", FakeQA)
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    at.button(key="suggest_0").click()
+    at.run()
+    assert not at.exception
+    assert asked == ["Who runs IT?"]

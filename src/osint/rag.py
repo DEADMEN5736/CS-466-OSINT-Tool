@@ -161,8 +161,38 @@ def build_index(corpus: list[dict], name: str, meta: dict) -> tuple[Path, int]:
     return index_dir, len(docs)
 
 
+def clean_questions(questions, limit: int = 6) -> list[str]:
+    """LLM-suggested questions, trimmed to short single-line questions (LLM output is untrusted)."""
+    out = []
+    for q in questions or []:
+        q = " ".join(str(q).split())
+        if 10 <= len(q) <= 160 and q not in out:
+            out.append(q if q.endswith("?") else q + "?")
+    return out[:limit]
+
+
+def suggest_questions(documents: list[dict], people: list[dict], limit: int = 6) -> list[str]:
+    """Deterministic starter questions from what was collected (used when the LLM gave none)."""
+    from .analysis import high_value_targets
+
+    qs = []
+    for d in sorted(documents, key=lambda d: {"high": 0, "medium": 1}.get(d.get("sensitivity"), 2))[:3]:
+        if d.get("title"):
+            qs.append(f"What security-relevant procedures does the {d['title'][:80]} describe?")
+    hvt = high_value_targets(people)
+    if any(c.startswith("IT") for c in hvt):
+        qs.append("Who works in IT or the help desk, and how can they be reached?")
+    if "Executive" in hvt or "Executive support" in hvt:
+        qs.append("Who are the executives and who supports them?")
+    if documents:
+        qs.append("Do any documents explain how passwords are reset or how remote access works?")
+    if people:
+        qs.append("Which departments have the most staff listed with direct contact details?")
+    return qs[:limit]
+
+
 def list_indexes() -> list[dict]:
-    """Saved indexes, newest first: [{path, target, created, chunks}]."""
+    """Saved indexes, newest first: [{path, target, created, chunks, questions}]."""
     out = []
     if INDEX_ROOT.exists():
         for d in INDEX_ROOT.iterdir():
@@ -173,7 +203,8 @@ def list_indexes() -> list[dict]:
                 except json.JSONDecodeError:
                     continue
                 out.append({"path": str(d), "target": meta.get("target", {}).get("name", d.name),
-                            "created": meta.get("created", ""), "chunks": meta.get("chunks", 0)})
+                            "created": meta.get("created", ""), "chunks": meta.get("chunks", 0),
+                            "questions": meta.get("suggested_questions") or []})
     return sorted(out, key=lambda m: m["created"], reverse=True)
 
 

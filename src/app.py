@@ -310,8 +310,14 @@ with ask_tab:
             qa.reset()
             st.session_state["chat"] = []
 
+        suggestions = next((i["questions"] for i in indexes if i["path"] == choice), [])
+        if suggestions and not st.session_state.get("chat"):
+            st.markdown("**Suggested questions**")
+            for n, q in enumerate(suggestions):
+                st.button(q, key=f"suggest_{n}", on_click=lambda q=q: st.session_state.update(pending_q=q))
         chat_box = st.container()  # messages render here, above the input box
-        question = st.chat_input("Ask about the target's documents and people…")
+        question = st.chat_input("Ask about the target's documents and people…") or st.session_state.pop(
+            "pending_q", None)
         with chat_box:
             for msg in st.session_state.get("chat", []):
                 with st.chat_message(msg["role"]):

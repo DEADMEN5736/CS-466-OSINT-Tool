@@ -151,6 +151,10 @@ class ReconSummary(BaseModel):
     email_format: str | None = Field(None, description="Inferred email address pattern, e.g. first initial + last name")
     findings: list[Finding] = Field(default_factory=list,
                                     description="Additional findings NOT already covered by the automated checks")
+    suggested_questions: list[str] = Field(
+        default_factory=list,
+        description="4-6 short questions an assessor could ask a Q&A assistant over these documents and people; "
+                    "each must be answerable from the data above")
 
 
 # ---------- Internal records (not LLM output) ----------

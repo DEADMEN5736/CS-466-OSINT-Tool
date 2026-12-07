@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.question:
         ask(args.question)
         return 0
+    suggested = qa.meta.get("suggested_questions") or []
+    if suggested:
+        print("Suggested questions (type the number):")
+        for n, sq in enumerate(suggested, 1):
+            print(f"  {n}. {sq}")
     while True:
         try:
             q = input("question> ").strip()
@@ -62,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
             qa.reset()
             print("(conversation memory cleared)")
             continue
+        if q.isdigit() and 1 <= int(q) <= len(suggested):
+            q = suggested[int(q) - 1]
+            print(q)
         if q:
             ask(q)
     return 0

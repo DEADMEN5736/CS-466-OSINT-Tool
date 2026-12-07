@@ -47,7 +47,7 @@ from .llm import USAGE, invoke_structured
 from .doc_meta import pdf_metadata
 from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
-from .rag import RagError, build_index as rag_build_index
+from .rag import RagError, build_index as rag_build_index, clean_questions, suggest_questions
 from .models import (
     DocumentAnalysis,
     DocumentRecord,
@@ -744,7 +744,9 @@ def summarize(state: ReconState) -> dict:
         "vendors). Every finding needs concrete evidence quoted from the data above and a specific "
         "recommendation. Only claim what the data explicitly states - if a procedure (e.g. password reset) is "
         "not described above, do not say it is exposed. Fewer, well-supported findings are better. "
-        "Set email_format to a short human description of the inferred pattern, or null if unknown."
+        "Set email_format to a short human description of the inferred pattern, or null if unknown. "
+        "Set suggested_questions to 4-6 short, specific questions an assessor could ask a Q&A assistant over "
+        "these documents and people (e.g. 'How does the help desk verify a caller before a password reset?')."
     )
     try:
         summary = invoke_structured(ReconSummary, prompt).model_dump()
@@ -799,7 +801,9 @@ def build_index(state: ReconState) -> dict:
     name = f"{(state.get('scope_domain') or 'target').replace('.', '_')}_{datetime.now():%Y%m%d_%H%M%S}"
     meta = {"target": state.get("target", {}), "address": state.get("address"),
             "employees": state.get("employees", []), "role_contacts": state.get("role_contacts", []),
-            "documents": [{"title": d["title"], "url": d["url"]} for d in state.get("documents", [])]}
+            "documents": [{"title": d["title"], "url": d["url"]} for d in state.get("documents", [])],
+            "suggested_questions": clean_questions((state.get("summary") or {}).get("suggested_questions"))
+            or suggest_questions(state.get("documents", []), state.get("employees", []))}
     try:
         path, chunks = rag_build_index(corpus, name, meta)
     except Exception as e:  # RagError, embeddings model download / disk errors must not kill the report

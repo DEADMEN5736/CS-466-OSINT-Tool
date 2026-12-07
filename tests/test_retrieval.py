@@ -72,3 +72,15 @@ def test_cached_embeddings(tmp_path):
     other = CachedEmbeddings(Inner(), tmp_path / "e.sqlite", "model-b")       # other model: separate keys
     other.embed_documents(["aa"])
     assert Inner.calls[-1] == ["aa"]
+
+
+def test_suggested_questions():
+    from osint.rag import clean_questions, suggest_questions
+    assert clean_questions(["  How are   passwords reset ", "x", "How are passwords reset?", 5 * "long " * 40]) == [
+        "How are passwords reset?"]
+    docs = [{"title": "Faculty Handbook", "sensitivity": "medium"}, {"title": "IT Policy", "sensitivity": "high"}]
+    people = [{"name": "Ann Lee", "title": "Director of Information Technology"}]
+    qs = suggest_questions(docs, people)
+    assert qs[0] == "What security-relevant procedures does the IT Policy describe?"
+    assert "Who works in IT or the help desk, and how can they be reached?" in qs
+    assert suggest_questions([], []) == []

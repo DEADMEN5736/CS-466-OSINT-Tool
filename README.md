@@ -155,6 +155,7 @@ python src/ask.py                     # interactive, newest index
 python src/ask.py "Who maintains the faculty handbook?"
 ```
 In the UI, use the **💬 Ask the documents (RAG)** tab. Earlier runs' indexes can be picked from the dropdown, so the Q&A demo works without re-crawling.
+Each index stores 4-6 **suggested questions**: written by the LLM as part of the summary call (no extra quota), or built from the documents and roles found if it gave none. The UI shows them as one-click buttons and `ask.py` lists them numbered.
 
 **Tests (offline, no keys needed):**
 ```powershell

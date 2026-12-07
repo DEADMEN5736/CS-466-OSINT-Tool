@@ -67,6 +67,13 @@ class Employee(BaseModel):
         v = v.strip().removeprefix("mailto:").lower()
         return v if EMAIL_RE.match(v) else None
 
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, v: str | None) -> str | None:
+        from .analysis import normalize_phone
+
+        return normalize_phone(v)
+
     @field_validator("name")
     @classmethod
     def clean_name(cls, v: str) -> str:
@@ -80,6 +87,13 @@ class RoleContact(BaseModel):
     label: str = Field(description="What the contact is for, e.g. 'IT Help Desk', 'HR'")
     email: str | None = None
     phone: str | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def clean_phone(cls, v: str | None) -> str | None:
+        from .analysis import normalize_phone
+
+        return normalize_phone(v)
 
     @field_validator("email")
     @classmethod

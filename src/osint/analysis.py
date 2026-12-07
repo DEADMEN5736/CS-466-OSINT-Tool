@@ -44,7 +44,8 @@ def _ascii(s: str) -> str:
 def _name_parts(full_name: str) -> tuple[str, str] | None:
     # drop titles / suffixes / middle initials
     tokens = [t for t in re.split(r"[\s,]+", _ascii(full_name))
-              if t and t.strip(".") not in {"dr", "mr", "mrs", "ms", "prof", "jr", "sr", "ii", "iii", "phd", "md"}]
+              if t and t.strip(".") not in {"dr", "mr", "mrs", "ms", "mx", "prof", "jr", "sr", "ii", "iii", "iv",
+                                            "phd", "md", "hon", "rev", "esq", "dds", "edd", "cpa"}]
     tokens = [re.sub(r"[^a-z\-']", "", t) for t in tokens]
     tokens = [t for t in tokens if len(t) > 1]
     if len(tokens) < 2:
@@ -114,3 +115,38 @@ def infer_email_format(pairs: list[tuple[str, str]]) -> dict:
         "domain": domains.most_common(1)[0][0] if domains else None,
         "breakdown": dict(counts),
     }
+
+
+def person_key(name: str) -> str:
+    """Canonical identity for de-duplication: 'Dr. Michael R. Lane' == 'Michael Lane' == 'michael lane'."""
+    parts = _name_parts(name or "")
+    return f"{parts[0]} {parts[1]}" if parts else _ascii(name or "").strip()
+
+
+_PHONE_SPLIT = re.compile(r"\s*(?:,|;|/|\bor\b)\s*")
+
+
+def normalize_phone(phone: str | None) -> str | None:
+    """'1 (309) 677-3096' / '309.677.3096' / 'tel:3096773096' -> '(309) 677-3096'.
+
+    North American numbers are formatted; extensions are kept; other formats are returned trimmed.
+    Multiple numbers separated by ',', ';', '/' or 'or' are normalized individually.
+    """
+    if not phone or not phone.strip():
+        return None
+    out = []
+    for part in _PHONE_SPLIT.split(phone.strip()):
+        part = part.strip().removeprefix("tel:")
+        if not part:
+            continue
+        ext = re.search(r"(?:ext\.?|x|extension)\s*(\d{1,6})\s*$", part, re.I)
+        main = part[: ext.start()] if ext else part
+        d = digits(main)
+        if len(d) == 11 and d.startswith("1"):
+            d = d[1:]
+        if len(d) == 10:
+            formatted = f"({d[:3]}) {d[3:6]}-{d[6:]}"
+            out.append(formatted + (f" ext. {ext.group(1)}" if ext else ""))
+        else:
+            out.append(part)
+    return ", ".join(dict.fromkeys(out)) or None

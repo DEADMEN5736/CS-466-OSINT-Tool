@@ -364,7 +364,7 @@ def extract_people(state: ReconState) -> dict:
             rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url,
                                     "photo_url": m.get("photo_url"), "social_links": m.get("social_links", []),
                                     "profile_url": m.get("profile_url")})
-            key = rec.name.lower()
+            key = analysis.person_key(rec.name)  # 'Dr. Jane Q. Doe' and 'Jane Doe' are one person
             if key in employees:  # merge: keep the first non-empty value of each field
                 old = employees[key]
                 update = {k: v for k, v in rec.model_dump().items() if v and not getattr(old, k)}

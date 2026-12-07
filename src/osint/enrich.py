@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from .analysis import emails_in
+from .analysis import emails_in, normalize_phone, person_key
 from .media import _name_tokens, _norm
 
 PHONE_RE = re.compile(r"(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b")
@@ -59,9 +59,10 @@ def merge_people(existing: list[dict] | None, new: list[dict] | None) -> list[di
     values are never overwritten, so enrichment can only add information.
     """
     out = [dict(p) for p in (existing or [])]
-    index = {p["name"].lower(): i for i, p in enumerate(out)}
+    index = {person_key(p["name"]): i for i, p in enumerate(out)}
     for p in new or []:
-        key = p["name"].lower()
+        p = {**p, "phone": normalize_phone(p.get("phone"))} if p.get("phone") else p
+        key = person_key(p["name"])
         if key not in index:
             index[key] = len(out)
             out.append(dict(p))

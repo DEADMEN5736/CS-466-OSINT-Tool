@@ -34,3 +34,30 @@ def test_profile_links_found_on_listing_pages():
     media, _ = associate_media(html, "https://www.x.edu/staff/", ["Amy Bacon", "Rob Prescott"])
     assert media["Amy Bacon"]["profile_url"] == "https://www.x.edu/faculty-staff/amy-bacon/"
     assert media["Rob Prescott"]["profile_url"] is None  # off-site links are never followed
+
+
+def test_person_key_ignores_titles_initials_suffixes():
+    from osint.analysis import person_key
+
+    assert person_key("Dr. Michael R. Lane") == person_key("Michael Lane") == "michael lane"
+    assert person_key("Leo Harmon, Jr.") == "leo harmon"
+    assert person_key("Hon. Ray LaHood") == "ray lahood"
+    assert person_key("Lawrence “Will” Williams") == "lawrence williams"
+    assert person_key("Madonna") == "madonna"
+
+
+def test_merge_people_uses_person_key():
+    merged = merge_people([{"name": "Dr. Angie Cooksy", "email": None}], [{"name": "Angie Cooksy", "email": "ac@x.edu"}])
+    assert len(merged) == 1 and merged[0]["email"] == "ac@x.edu" and merged[0]["name"] == "Dr. Angie Cooksy"
+
+
+def test_normalize_phone():
+    from osint.analysis import normalize_phone
+
+    assert normalize_phone("1 (309) 677-3096") == "(309) 677-3096"
+    assert normalize_phone("309.677.2587") == "(309) 677-2587"
+    assert normalize_phone("tel:3096772587") == "(309) 677-2587"
+    assert normalize_phone("(309) 677-2000 ext. 45") == "(309) 677-2000 ext. 45"
+    assert normalize_phone("(800) 327-7886, (309) 677-3156") == "(800) 327-7886, (309) 677-3156"
+    assert normalize_phone("+44 20 7946 0958") == "+44 20 7946 0958"
+    assert normalize_phone("  ") is None

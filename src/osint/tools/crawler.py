@@ -241,3 +241,37 @@ def pick_diverse(urls: list[tuple[int, str]], limit: int, per_section: int = 3) 
 
 def is_crawlable(url: str) -> bool:
     return not SKIP_RE.search(urlparse(url).path)
+
+
+LISTING_SEGMENTS = {"staff", "faculty", "team", "our-team", "directory", "people", "leadership", "administration",
+                    "board", "trustees", "officers", "contact", "contacts", "employees", "personnel", "faculty-staff"}
+
+
+def profile_folders(urls, min_siblings: int = 15) -> set[str]:
+    """Folders that look like one-page-per-person collections (e.g. /faculty-staff/<name>/).
+
+    A folder qualifies when it holds many single-segment children whose slugs look like names
+    (2-4 alphabetic words, no digits)."""
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    for u in urls:
+        p = urlparse(u)
+        segs = [s for s in p.path.split("/") if s]
+        if len(segs) >= 2 and re.fullmatch(r"[a-z]+(?:-[a-z]+){1,3}", segs[-1].lower()):
+            counts[p.netloc + "/" + "/".join(segs[:-1])] += 1
+    return {folder for folder, n in counts.items() if n >= min_siblings}
+
+
+def people_page_score(url: str, folders: set[str]) -> int:
+    """URL score for 'page listing many people'. Individual profiles in a profile folder are
+    pushed down (the enrichment step visits those without spending LLM calls)."""
+    score = score_url(url, PEOPLE_KEYWORDS)
+    p = urlparse(url)
+    segs = [s for s in p.path.lower().split("/") if s]
+    parent = p.netloc + "/" + "/".join(segs[:-1]) if segs else ""
+    if segs and parent in {f.lower() for f in folders}:
+        return 1 if score > 0 else 0  # last resort: only used when no listing page is available
+    if segs and segs[-1] in LISTING_SEGMENTS:
+        score += 4
+    return score

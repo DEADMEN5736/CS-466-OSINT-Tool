@@ -47,6 +47,7 @@ from .history import describe as describe_changes
 from .history import diff_runs, previous_run
 from .llm import USAGE, invoke_structured
 from .doc_meta import pdf_metadata
+from .office import OfficeError, office_metadata, office_to_text
 from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
 from .rag import RagError, build_index as rag_build_index, clean_questions, suggest_questions
@@ -704,9 +705,12 @@ def analyze_documents(state: ReconState) -> dict:
                 meta = pdf_metadata(page.raw)
                 # read more pages for the RAG index than we send to the LLM summarizer
                 text, pages_read = pdf_to_text(page.raw, SETTINGS.rag_pdf_pages)
+            elif page.content_type in ("docx", "xlsx", "pptx"):
+                meta = office_metadata(page.raw)
+                text, pages_read = office_to_text(page.raw, page.content_type)
             else:
                 text = page.text
-        except (FetchError, OutOfScopeError) as e:
+        except (FetchError, OutOfScopeError, OfficeError) as e:
             errors.append(str(e))
             visited.append({"url": url, "purpose": "document", "status": "error", "found": 0})
             continue

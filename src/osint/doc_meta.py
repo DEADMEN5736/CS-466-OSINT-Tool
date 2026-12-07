@@ -75,11 +75,12 @@ def summarize_metadata(docs: list[dict]) -> dict:
     usernames, people, software = set(), set(), set()
     for d in docs:
         meta = d.get("metadata") or {}
-        kind = classify_author(meta.get("author"))
-        if kind == "username":
-            usernames.add(meta["author"])
-        elif kind == "person":
-            people.add(normalize_author(meta["author"]))
+        for field in ("author", "last_modified_by"):  # Office files record both
+            kind = classify_author(meta.get(field))
+            if kind == "username":
+                usernames.add(meta[field])
+            elif kind == "person":
+                people.add(normalize_author(meta[field]))
         for k in ("creator", "producer"):
             if meta.get(k) and VERSION_RE.search(meta[k]):
                 software.add(meta[k])

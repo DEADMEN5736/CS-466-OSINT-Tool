@@ -27,6 +27,7 @@ from bs4 import BeautifulSoup
 
 from ..config import SETTINGS
 from ..audit import AUDIT
+from ..office import office_kind
 
 MAX_BYTES = 15 * 1024 * 1024  # 15 MB (handbooks can be large PDFs)
 SSRF_GUARD = os.getenv("OSINT_SSRF_GUARD", "1") != "0"  # only fetch hosts that resolve to public IPs
@@ -44,7 +45,7 @@ DOC_KEYWORDS = {
     "procedures": 4, "acceptable-use": 6, "information-security": 6, "it-policy": 6, "benefits": 3,
     "onboarding": 5, "new-employee": 6, "human-resources": 4, "hr": 2,
 }
-SKIP_RE = re.compile(r"\.(jpg|jpeg|png|gif|svg|webp|css|js|ico|zip|mp4|mp3|mov|docx?|xlsx?|pptx?)$|/(wp-json|feed|tag|category)/", re.I)
+SKIP_RE = re.compile(r"\.(jpg|jpeg|png|gif|svg|webp|css|js|ico|zip|mp4|mp3|mov|doc|xls|ppt)$|/(wp-json|feed|tag|category)/", re.I)
 
 
 CACHE_HOURS = float(os.getenv("OSINT_CACHE_HOURS", "24"))   # 0 disables the cache
@@ -181,7 +182,7 @@ def normalize_url(url: str, base: str | None = None) -> str:
 @dataclass
 class FetchedPage:
     url: str
-    content_type: str  # "html" | "pdf" | "other"
+    content_type: str  # "html" | "pdf" | "docx" | "xlsx" | "pptx" | "other"
     text: str
     links: list[str]
     raw: bytes = b""
@@ -293,6 +294,8 @@ class ScopedFetcher:
         ctype = r.headers.get("Content-Type", "").lower()
         if "pdf" in ctype or url.lower().endswith(".pdf"):
             return FetchedPage(url=r.url, content_type="pdf", text="", links=[], raw=r.content)
+        if kind := office_kind(r.url, ctype):
+            return FetchedPage(url=r.url, content_type=kind, text="", links=[], raw=r.content)
         if "html" not in ctype and "xml" not in ctype:
             return FetchedPage(url=r.url, content_type="other", text="", links=[])
         text, links = html_to_text(r.text, r.url)
@@ -354,7 +357,7 @@ def score_url(url: str, keywords: dict[str, int]) -> int:
             score += w if kw in path else 0
         elif kw in tokens:
             score += w
-    if path.endswith(".pdf") and keywords is DOC_KEYWORDS:
+    if path.endswith((".pdf", ".docx", ".xlsx", ".pptx")) and keywords is DOC_KEYWORDS:
         score += 3
     return score
 

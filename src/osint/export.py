@@ -234,6 +234,13 @@ def write_report(state: dict, path: Path) -> Path:
                  {True: "live", False: "no public record (stale certificate?)", None: "lookup failed"}.get(h.get("live"), "")
                  if "live" in h else ""] for h in subs["hosts"]], [50, 40, 40, 34])
 
+    wb_checked = (state.get("wayback") or {}).get("checked") or []
+    if wb_checked:
+        _sheet(wb, "Web Archive", ["Live status", "Kind", "URL", "Archived", "Archive copy"],
+               [[c["status"], c["kind"], c["url"], f"{c['timestamp'][:4]}-{c['timestamp'][4:6]}-{c['timestamp'][6:8]}",
+                 c["archive_url"]] for c in sorted(wb_checked, key=lambda c: c["status"] != "removed")],
+               [12, 10, 70, 12, 90])
+
     ch = state.get("changes") or {}
     if ch:
         rows = [["Person added", n, "", ""] for n in ch.get("people_added", [])]

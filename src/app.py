@@ -302,6 +302,14 @@ with report_tab:
                 st.write("Not available: crt.sh was unreachable, or this saved run predates the lookup."
                          if "subdomains" not in result or result.get("subdomains") == {} else "No certificates found.")
         with tabs[5]:
+            wbk = (result.get("wayback") or {}).get("checked") or []
+            if wbk:
+                st.subheader("Web archive (Wayback Machine)")
+                st.caption(f"{result['wayback'].get('archived', 0)} archived people/document URLs; "
+                           f"{sum(1 for c in wbk if c['status'] == 'removed')} of {len(wbk)} re-checked are gone "
+                           "from the live site but still readable in the archive.")
+                st.dataframe(pd.DataFrame(wbk)[["status", "kind", "url", "archive_url"]], use_container_width=True,
+                             hide_index=True, column_config={"archive_url": st.column_config.LinkColumn("Archive copy")})
             st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
             if result.get("audit"):
                 st.subheader("Request audit")

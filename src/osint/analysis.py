@@ -483,6 +483,20 @@ def baseline_findings(state: dict) -> list[dict]:
             "recommendation": "Publish role mailboxes/phone lines instead of personal ones where possible; "
                               "vishing and phishing awareness training for listed staff.",
         })
+    removed = [c for c in (state.get("wayback") or {}).get("checked", []) if c.get("status") == "removed"]
+    if removed:
+        from .tools.wayback import is_sensitive
+
+        sensitive = [c for c in removed if is_sensitive(c["url"])]
+        out.append({
+            "title": f"{len(removed)} removed pages/documents are still readable in public web archives",
+            "severity": "medium" if sensitive else "low", "category": "document exposure", "source": "automated check",
+            "evidence": "; ".join(f"{c['url']} (archived {c['timestamp'][:4]}: {c['archive_url']})"
+                                  for c in removed[:5]),
+            "recommendation": "Assume deleted pages are still public. Review archived directories and documents "
+                              "for sensitive content; request removal from the Internet Archive where needed and "
+                              "rotate anything they reveal (procedures, phone trees, account names).",
+        })
     hits = state.get("injection_hits") or []
     if hits:
         urls = list(dict.fromkeys(h["url"] for h in hits))

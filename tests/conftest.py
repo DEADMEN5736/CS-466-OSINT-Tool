@@ -20,3 +20,11 @@ def _no_llm_cache(monkeypatch):
     from osint import llm
 
     monkeypatch.setattr(llm, "CACHE_HOURS", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_web_archive(monkeypatch):
+    """No archive.org calls from tests; tests/test_wayback.py drives the module with fakes."""
+    from osint.tools import wayback
+
+    monkeypatch.setattr(wayback, "CHECK_LIMIT", 0)

@@ -23,6 +23,8 @@ resolve_target ──(no website found)─────────────�
      │                                          │
      └─────────────► infra_recon ◄──────────────┘   (DNS: MX / SPF / DMARC + CT-log subdomains)
                          │
+                   archive_recon                    (Wayback Machine: removed but archived pages)
+                         │
                       discover ──(nothing found)──────┐
             ┌────────────┴────────────┐               │
      extract_people          analyze_documents        │   (parallel branches)
@@ -46,6 +48,7 @@ Q&A agent (create_agent + tools + memory)
 | `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
 | `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target. A **low-confidence** guess stops the run instead of crawling an organization nobody authorized | ✅ |
 | `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating**. **Tool 6:** Certificate Transparency logs (crt.sh) list every hostname with a public TLS certificate; hosts are tagged (remote access, non-production, SSO, mail ...) | Each lookup is optional: a failure is logged and the run continues |
+| `archive_recon` | **Tool 7:** Internet Archive CDX API lists archived people/document URLs; a bounded sample is re-checked on the live site to find removed pages that are still public | Optional: archive outages are logged and skipped |
 | `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs. **Listing pages** (staff, team, directory) are preferred over one-page-per-person profile folders, which enrichment covers without LLM calls | – |
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output). Photos, social links and profile links are then matched to each person from the page's HTML (`media.py`) | ✅ |
 | `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
@@ -85,6 +88,7 @@ Q&A agent (create_agent + tools + memory)
    - An **attribution check** then drops a contact the page lists under a *different* person (the LLM sometimes copies a neighbour's phone onto the next directory card). Each occurrence belongs to the closest preceding name, with first names used to separate people who share a surname. On a saved Bradley run it kept 98 of 101 contacts; the 3 it removed were office numbers or mailboxes, not personal ones.
 7. **Security analysis.**
    - **High-value targets:** a rule-based classifier tags employees whose role a social engineer would prioritise. The categories are IT / privileged access, finance and payments, HR, executives and executive support. Teaching faculty only count when they also hold an administrative post. On Bradley it flagged 43 people (24 IT, 12 executives, 6 HR, 1 assistant), which become a finding and a filter in the UI.
+   - **Web archive check** (`tools/wayback.py`, new `archive_recon` node): asks the Internet Archive's CDX API which people- and document-style URLs on the domain were ever archived, then re-checks a bounded sample on the live site (`OSINT_WAYBACK_CHECK`, default 12; security-relevant names such as handbooks, policies, directories and IT/HR first) through the scoped, rate-limited fetcher. Pages that are gone but still readable in the archive become a finding with links to the archived copies, and a **Web Archive** sheet. On Bradley: 267 archived people/document URLs; 4 of 12 re-checked documents are removed but still public (e.g. a research-support policy PDF).
    - **Inferred org chart** (`osint/orgchart.py`): titles get a seniority level (president 1 ... assistant 7), people are grouped by department or by the team page that listed them, and each person reports to the closest more senior person in their unit; unit heads report to the executive whose title covers the same area. Nobody without a title is guessed. On Bradley it linked 40 of 91 employees (e.g. Director of Advancement Services -> VP for Advancement). Labelled as a hypothesis in an **Org Chart (inferred)** sheet and a graph in the UI, and direct reports raise a person's exposure score.
    - **Defensive pretext analysis** (`osint/pretext.py`): for each high-value group with reachable people, the most likely social-engineering scenario (help-desk reset call, invoice/bank-detail change, W-2 request, whaling, assistant impersonation), the evidence from *this* run that would make it credible (reachable people, spoofability, predictable addresses, public documents describing the reset/VPN/MFA or payment procedure) and the controls and training that stop it. It describes scenarios for the client's defenders and never writes phishing messages. On Bradley: IT (24 reachable, handbook describes help desk, VPN and MFA), executives, HR and executive support. Shown in a **Pretext Risks** sheet and the UI.
    - **Exposure score per person** (0-100, High/Medium/Low): verified email 25, guessable email 10, direct phone 20, photo 10, social profile 10, high-value role 25, manages others 10. Each score lists its reasons, and the Employees sheet and UI sort the most exposed people first.
@@ -203,6 +207,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `OSINT_LOCAL_MODEL` | *(empty)* | Optional local model served by Ollama (e.g. `qwen2.5:7b`), tried after every Groq model, with no quota or rate limit. Needs Ollama running and `pip install langchain-ollama`; skipped (with the reason shown in the UI sidebar) otherwise. `OLLAMA_BASE_URL` defaults to `http://localhost:11434` |
+| `OSINT_WAYBACK_CHECK` | `12` | Archived people/document URLs re-checked on the live site per run to find removed-but-archived pages; 0 disables the web archive check |
 | `OSINT_RETENTION_DAYS` | `0` | Delete this tool's saved reports, run files and RAG indexes older than N days at the end of each run (data minimisation); 0 keeps everything |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 

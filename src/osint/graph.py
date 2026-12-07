@@ -82,6 +82,7 @@ from .tools.dns_recon import DNSLookupError, email_security
 from .guard import UNTRUSTED_NOTE, fence, scan
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
+from .tools import wayback
 from .tools.search import SearchError, web_search
 
 
@@ -117,6 +118,7 @@ class ReconState(TypedDict, total=False):
     injection_hits: Annotated[list[dict], operator.add]
     audit: list[dict]  # every network request of the run (osint/audit.py)
     audit_summary: dict
+    wayback: dict  # {archived, checked:[{url, kind, status, archive_url}]} (tools/wayback.py)
     org_chart: list[dict]  # inferred reporting lines (osint/orgchart.py)
     pretexts: list[dict]  # defensive social-engineering scenario analysis (osint/pretext.py)
     redacted_report_path: str | None  # shareable copy with contact details masked
@@ -366,6 +368,26 @@ def infra_recon(state: ReconState) -> dict:
         out["errors"].append(str(e))
         out["log"].append("Subdomain lookup (crt.sh) unavailable - skipped.")
     return out
+
+
+def archive_recon(state: ReconState) -> dict:
+    """Pages/documents removed from the site but still served by the Wayback Machine.
+
+    The archive lookup goes to archive.org; only a bounded sample (OSINT_WAYBACK_CHECK) is re-checked
+    on the live site, through the same scoped, rate-limited, robots-aware fetcher as the crawl.
+    """
+    if wayback.CHECK_LIMIT <= 0:
+        return {"log": ["Web archive check disabled (OSINT_WAYBACK_CHECK=0)."]}
+    scope = registered_domain(state["target"]["website"])
+    try:
+        archived = wayback.archived_urls(scope)
+    except wayback.WaybackError as e:
+        return {"wayback": {}, "errors": [str(e)], "log": ["Web archive lookup unavailable - skipped."]}
+    checked = wayback.check_removed(_fetcher(scope), wayback.pick_for_check(archived))
+    removed = [c for c in checked if c["status"] == "removed"]
+    return {"wayback": {"archived": len(archived), "checked": checked},
+            "log": [f"Web archive: {len(archived)} archived people/document URLs; re-checked {len(checked)} "
+                    f"on the live site, {len(removed)} removed but still readable in the archive."]}
 
 
 def discover(state: ReconState) -> dict:
@@ -935,7 +957,7 @@ def describe_timings(timings: list[dict]) -> str:
 def build_graph():
     g = StateGraph(ReconState)
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
-                     ("infra_recon", infra_recon), ("discover", discover), ("extract_people", extract_people),
+                     ("infra_recon", infra_recon), ("archive_recon", archive_recon), ("discover", discover), ("extract_people", extract_people),
                      ("enrich_profiles", enrich_profiles),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
                      ("build_index", build_index), ("export", export), ("fail", fail)]:
@@ -944,7 +966,8 @@ def build_graph():
     g.add_conditional_edges("validate_input", route_after_validate, ["geocode", "fail"])
     g.add_conditional_edges("geocode", route_after_geocode, ["infra_recon", "resolve_target", "fail"])
     g.add_conditional_edges("resolve_target", route_after_resolve, ["infra_recon", "fail"])
-    g.add_edge("infra_recon", "discover")
+    g.add_edge("infra_recon", "archive_recon")
+    g.add_edge("archive_recon", "discover")
     g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
     g.add_edge("extract_people", "enrich_profiles")
     g.add_edge(["enrich_profiles", "analyze_documents"], "summarize")  # join: waits for both branches

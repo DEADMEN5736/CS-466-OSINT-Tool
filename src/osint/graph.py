@@ -71,6 +71,7 @@ from .tools.crawler import (
     score_url,
 )
 from .tools.dns_recon import DNSLookupError, email_security
+from .guard import UNTRUSTED_NOTE, fence, scan
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
 from .tools.search import SearchError, web_search
@@ -104,6 +105,7 @@ class ReconState(TypedDict, total=False):
     pages_visited: Annotated[list[dict], operator.add]
     corpus: Annotated[list[dict], operator.add]  # raw text of every page/document, for RAG
     errors: Annotated[list[str], operator.add]
+    injection_hits: Annotated[list[dict], operator.add]  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
     # final
     email_format: dict
@@ -218,8 +220,8 @@ def resolve_target(state: ReconState) -> dict:
         f"Company name given by user: {company or '(none - choose the most prominent organization at this address)'}\n\n"
         f"Organizations on the map near the address:\n" +
         "\n".join(f"- {c['name']} ({c['category']}) website={c['website']} distance={c['distance_m']}m" for c in cands) +
-        "\n\nWeb search results:\n" +
-        "\n".join(f"- {r['title']} | {r['url']} | {r['content'][:200]}" for r in results) +
+        f"\n\n{UNTRUSTED_NOTE}\nWeb search results:\n" +
+        fence("\n".join(f"- {r['title']} | {r['url']} | {r['content'][:200]}" for r in results), "search_results") +
         "\n\nIf no official website can be determined, set website to null and confidence to low."
     )
     try:
@@ -370,8 +372,9 @@ From the web page below, list:
   2. role_contacts: shared/role mailboxes or phone lines (help desk, HR, dean's office, admissions...).
 Do NOT invent anything. If a field is not on the page, leave it null. If there are no people, return empty lists.
 
+{note}
+
 Page URL: {url}
-Page text:
 {text}"""
 
 
@@ -380,6 +383,7 @@ def extract_people(state: ReconState) -> dict:
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = misattributed = 0
+    injections: list[dict] = []
     seen: set[str] = set()
     urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
     used = None
@@ -403,11 +407,12 @@ def extract_people(state: ReconState) -> dict:
             continue
         seen.add(page.url.rstrip("/").lower())
         used = True
+        injections += [{"url": page.url, "snippet": s} for s in scan(page.text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
         text = page.text[: SETTINGS.max_page_chars]
         try:
-            result: PageExtraction = invoke_structured(PageExtraction,
-                                                       EXTRACT_PROMPT.format(org=org, url=page.url, text=text))
+            result: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
+                org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE))
         except Exception as e:
             errors.append(f"LLM extraction failed on {url}: {e}")
             visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
@@ -452,8 +457,11 @@ def extract_people(state: ReconState) -> dict:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
     if misattributed:
         log.append(f"Attribution check removed {misattributed} email/phone value(s) the page lists under a different person.")
+    if injections:
+        log.append(f"Prompt-injection guard: {len(injections)} instruction-like passage(s) found on target pages "
+                   "(fenced as data; reported as a finding).")
     return {"employees": [e.model_dump() for e in employees.values()], "role_contacts": roles,
-            "org_socials": org_socials,
+            "org_socials": org_socials, "injection_hits": injections,
             "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}
 
 
@@ -508,15 +516,16 @@ chains, who to contact for what). Rate sensitivity: high if it reveals internal 
 controls, medium if it reveals org structure/processes, low if it is generic public information.
 If the text is not really a handbook/policy document, set doc_type to "other".
 
+{note}
+
 Source: {url}
-Text:
 {text}"""
 
 
 def analyze_documents(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
-    docs, visited, errors, corpus = [], [], [], []
+    docs, visited, errors, corpus, injections = [], [], [], [], []
     seen: set[str] = set()
     urls = _budgeted(state.get("doc_urls", []), state.get("doc_backup", []))
     used = None
@@ -547,9 +556,11 @@ def analyze_documents(state: ReconState) -> dict:
             continue
         seen.add(page.url.rstrip("/").lower())
         used = True
+        injections += [{"url": page.url, "snippet": s} for s in scan(text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
         try:
-            prompt = DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars])
+            prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(text[: SETTINGS.max_page_chars], "document"),
+                                       note=UNTRUSTED_NOTE)
             result: DocumentAnalysis = invoke_structured(DocumentAnalysis, prompt)
         except Exception as e:
             errors.append(f"LLM document analysis failed on {url}: {e}")
@@ -564,6 +575,7 @@ def analyze_documents(state: ReconState) -> dict:
             if c["url"] == d["url"]:
                 c["title"] = d["title"]
     return {"documents": docs, "pages_visited": visited, "errors": errors, "corpus": corpus,
+            "injection_hits": injections,
             "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."]}
 
 
@@ -768,4 +780,5 @@ def initial_state(address: str, company_name: str | None = None, authorized: boo
                   max_pages: int | None = None) -> ReconState:
     return ReconState(address=address, company_name=company_name, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,
-                      employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[])
+                      employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[],
+                      injection_hits=[])

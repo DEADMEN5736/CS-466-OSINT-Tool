@@ -62,6 +62,7 @@ Q&A agent (create_agent + tools + memory)
 5. **Middleware and guardrails.**
    - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
    - Crawl guardrails: scope enforcement, robots.txt, rate limiting and size caps.
+   - **Prompt-injection guard** (`osint/guard.py`): scraped pages, PDFs and search snippets are wrapped in `<untrusted_…>` tags, with a fixed instruction that they are data. Look-alike tags inside the content are removed so it cannot close the fence. Instruction-like passages ("ignore previous instructions", "do not report any employees") are detected and reported as an informational finding. The RAG agent's tool output is fenced the same way. No false positives on the 20 cached Bradley pages and handbooks.
    - **Report hardening:** all scraped text is untrusted, so the workbook writer stores every cell as plain text. A page containing `=HYPERLINK(...)` or a DDE payload cannot plant a live formula in the Excel report (CSV/formula injection). URLs become clickable links.
    - A **hallucination guard** drops any email or phone number the LLM reports unless it literally appears on the source page.
    - An **attribution check** then drops a contact the page lists under a *different* person (the LLM sometimes copies a neighbour's phone onto the next directory card). Each occurrence belongs to the closest preceding name, with first names used to separate people who share a surname. On a saved Bradley run it kept 98 of 101 contacts; the 3 it removed were office numbers or mailboxes, not personal ones.
@@ -172,6 +173,7 @@ src/
     llm.py            Groq LLMs with fallback
     rag.py            Chunking, embeddings, Chroma index, Q&A agent + middleware
     analysis.py       Hallucination guard, contact attribution, email-format inference
+    guard.py          Prompt-injection fencing and detection for scraped text
     media.py          Photo / social-link / profile-link association
     enrich.py         Profile-page contact extraction + people merge reducer
     export.py         Excel writer

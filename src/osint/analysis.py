@@ -357,6 +357,18 @@ def baseline_findings(state: dict) -> list[dict]:
             "recommendation": "Publish role mailboxes/phone lines instead of personal ones where possible; "
                               "vishing and phishing awareness training for listed staff.",
         })
+    hits = state.get("injection_hits") or []
+    if hits:
+        urls = list(dict.fromkeys(h["url"] for h in hits))
+        out.append({
+            "title": "Target pages contain instructions aimed at AI tools (prompt injection)",
+            "severity": "info", "category": "LLM security", "source": "automated check",
+            "evidence": f"{len(hits)} passage(s) on {len(urls)} page(s), e.g. \"{hits[0]['snippet'][:160]}\" "
+                        f"({hits[0]['url']})",
+            "recommendation": "Confirm whether this text is intentional (an AI honeypot/canary or anti-scraping "
+                              "measure) or planted by an attacker in a compromised CMS. The tool fenced it as "
+                              "data, so it did not steer this assessment.",
+        })
     hvt = high_value_targets(state.get("employees", []))
     reachable = {c: [p for p in ps if p.get("email") or p.get("phone")] for c, ps in hvt.items()}
     if sum(len(v) for v in reachable.values()) >= 3:

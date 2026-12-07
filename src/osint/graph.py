@@ -934,19 +934,19 @@ def summarize(state: ReconState) -> dict:
         "Set suggested_questions to 4-6 short, specific questions an assessor could ask a Q&A assistant over "
         "these documents and people (e.g. 'How does the help desk verify a caller before a password reset?')."
     )
+    errors: list[str] = []
     try:
         summary = invoke_structured(ReconSummary, prompt).model_dump()
+        log = ["Executive summary written."]
     except Exception as e:
-        summary = ReconSummary(executive_summary=f"(LLM summary unavailable: {e})",
+        # no model available: a factual summary from the same data, and every later step still runs
+        summary = ReconSummary(executive_summary=fallback_summary(state, baseline, fmt),
                                email_format=fmt.get("description")).model_dump()
-        summary["findings"] = _rank(baseline)
-        return {"email_format": fmt, "summary": summary, "employees": inferred,
-                "errors": [f"Summary LLM failed: {e}"],
-                "log": ["Summary generation failed; using fallback."]}
+        errors.append(f"Summary LLM failed: {e}")
+        log = ["Summary LLM unavailable: wrote a factual summary from the collected data instead."]
     summary["findings"] = _rank(baseline + summary.get("findings", []))
     if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess
         summary["email_format"] = f"{fmt['description']} - {fmt['matches']}/{fmt['tested']} verified addresses"
-    log = ["Executive summary written."]
     if inferred:
         log.append(f"Inferred {len(inferred)} likely email addresses from the {fmt['pattern']} pattern "
                    f"(confidence {fmt['confidence']:.0%}); kept in a separate column.")
@@ -961,7 +961,39 @@ def summarize(state: ReconState) -> dict:
     if pretexts:
         log.append("Pretext risks: " + ", ".join(f"{p['group']} ({p['likelihood']})" for p in pretexts))
     return {"email_format": fmt, "summary": summary, "employees": inferred + org_updates, "log": log,
-            "pretexts": pretexts, "org_chart": chart}
+            "pretexts": pretexts, "org_chart": chart, "errors": errors}
+
+
+def fallback_summary(state: dict, findings: list[dict], fmt: dict) -> str:
+    """Executive summary written from the collected data when no LLM is available (facts only)."""
+    org = (state.get("target") or {}).get("name") or state.get("scope_domain") or "The organization"
+    people = [e for e in state.get("employees", []) if e.get("affiliation", "employee") == "employee"]
+    emails = sum(1 for e in people if e.get("email"))
+    phones = sum(1 for e in people if e.get("phone"))
+    hv = analysis.high_value_targets(people)
+    docs = state.get("documents", [])
+    sensitive = [d for d in docs if d.get("sensitivity") in ("high", "medium")]
+    top = [f for f in _rank(findings) if f.get("severity") in ("critical", "high")][:3]
+    parts = [f"{org}'s public website lists {len(people)} employees, {emails} of them with a direct email "
+             f"address and {phones} with a phone number."]
+    if hv:
+        parts.append("High-value roles for social engineering are publicly identifiable: "
+                     + ", ".join(f"{cat} ({len(v)})" for cat, v in sorted(hv.items(), key=lambda kv: -len(kv[1])))
+                     + ".")
+    if fmt.get("description"):
+        parts.append(f"Email addresses follow a predictable pattern ({fmt['description']}), so addresses can be "
+                     f"guessed for staff who are not listed.")
+    sec = state.get("email_security") or {}
+    if sec.get("spoofability"):
+        parts.append(f"Email spoofing risk for the domain is rated {sec['spoofability']}.")
+    if docs:
+        parts.append(f"{len(docs)} public documents were reviewed, {len(sensitive)} with medium or high "
+                     f"sensitivity.")
+    if top:
+        parts.append("Most serious findings: " + "; ".join(f["title"] for f in top) + ".")
+    parts.append("(Written automatically from the collected data because no language model was available; "
+                 "see the findings for evidence and recommendations.)")
+    return " ".join(parts)
 
 
 _TITLE_STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "as", "is", "are", "by", "with",

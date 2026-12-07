@@ -821,3 +821,28 @@ def test_extract_page_merges_windows_and_retries_on_the_right_one(monkeypatch):
     assert [e.name for e in result.employees][:2] == ["Ann Lee", "Bo Diaz"] and len(result.role_contacts) == 1
     assert len(result.employees) == 7 and "retry added 5" in note and not errors
     assert "WINDOW-TWO" in prompts[-1]                               # retried on the window with the missing names
+
+
+def test_summarize_without_llm_still_builds_everything(monkeypatch):
+    from osint import graph
+
+    def down(schema, prompt):
+        raise RuntimeError("All models failed: quota")
+
+    monkeypatch.setattr(graph, "invoke_structured", down)
+    people = [{"name": "Ann Lee", "title": "Director of Information Technology", "email": "alee@x.edu",
+               "phone": "309-555-1000", "source_url": "https://x.edu/it", "affiliation": "employee"},
+              {"name": "Bo Diaz", "title": "Help Desk Technician", "department": "Information Technology",
+               "email": "bdiaz@x.edu", "source_url": "https://x.edu/it", "affiliation": "employee"},
+              {"name": "Cy Park", "title": "Payroll Coordinator", "source_url": "https://x.edu/hr",
+               "affiliation": "employee"}]
+    out = graph.summarize({"target": {"name": "X College", "website": "https://x.edu"}, "scope_domain": "x.edu", "employees": people,
+                           "documents": []})
+    text = out["summary"]["executive_summary"]
+    assert text.startswith("X College's public website lists 3 employees, 2 of them with a direct email")
+    assert "no language model" in text
+    assert "spoofing risk for the domain is rated high" in graph.fallback_summary(
+        {"email_security": {"spoofability": "high"}}, [], {})
+    assert out["summary"]["findings"] and out["errors"] and "factual summary" in out["log"][0]
+    assert "org_chart" in out and "pretexts" in out                 # later steps were not skipped
+    assert "email_format" in out

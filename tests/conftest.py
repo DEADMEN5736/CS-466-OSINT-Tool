@@ -31,6 +31,14 @@ def _no_web_archive(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _wayback_cache_in_tmp(monkeypatch, tmp_path):
+    """The archive listing cache must not read or write the real output/cache folder."""
+    from osint.tools import wayback
+
+    monkeypatch.setattr(wayback, "_cache_path", lambda domain, limit: tmp_path / f"wayback_{domain}_{limit}.json")
+
+
+@pytest.fixture(autouse=True)
 def _no_identity_lookups(monkeypatch):
     """No ORCID/Gravatar calls from tests; tests/test_identities.py drives the module with fakes."""
     from osint.tools import identities

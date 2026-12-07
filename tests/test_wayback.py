@@ -1,3 +1,5 @@
+import pytest
+
 from osint import graph
 from osint.tools import wayback
 from osint.tools.crawler import FetchError
@@ -55,3 +57,41 @@ def test_archive_node(monkeypatch):
     out = graph.archive_recon({"target": {"website": "https://www.x.edu/"}})
     assert out["wayback"]["checked"][0]["status"] == "removed"
     assert "1 removed" in out["log"][0]
+
+
+class Resp503:
+    status_code = 503
+
+    def raise_for_status(self):
+        import requests
+
+        e = requests.HTTPError("503 Server Error")
+        e.response = self
+        raise e
+
+
+def test_archive_503_is_retried_then_cached(monkeypatch):
+    monkeypatch.setattr(wayback.time, "sleep", lambda s: None)
+    calls = []
+
+    def get(*a, **k):
+        calls.append(1)
+        return Resp503() if len(calls) == 1 else FakeResp()
+
+    monkeypatch.setattr(wayback.requests, "get", get)
+    assert len(wayback.archived_urls("x.edu")) == 2 and len(calls) == 2
+    # a second run within a day reuses the listing: no request at all
+    monkeypatch.setattr(wayback.requests, "get", lambda *a, **k: pytest.fail("should use the cache"))
+    assert len(wayback.archived_urls("x.edu")) == 2
+
+
+def test_archive_outage_falls_back_to_stale_listing(monkeypatch):
+    monkeypatch.setattr(wayback.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wayback.requests, "get", lambda *a, **k: FakeResp())
+    wayback.archived_urls("x.edu")
+    monkeypatch.setattr(wayback, "FRESH_HOURS", 0)  # too old to reuse, young enough to fall back on
+    monkeypatch.setattr(wayback.requests, "get", lambda *a, **k: Resp503())
+    assert len(wayback.archived_urls("x.edu")) == 2
+    monkeypatch.setattr(wayback, "STALE_DAYS", 0)
+    with pytest.raises(wayback.WaybackError):
+        wayback.archived_urls("x.edu")

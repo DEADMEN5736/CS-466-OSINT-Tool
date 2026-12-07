@@ -10,8 +10,10 @@ web.archive.org, which an attacker can use exactly like the live page. This modu
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -21,6 +23,9 @@ from ..config import SETTINGS
 
 CDX = "https://web.archive.org/cdx/search/cdx"
 CHECK_LIMIT = int(os.getenv("OSINT_WAYBACK_CHECK", "12"))  # live re-checks per run; 0 disables the feature
+FRESH_HOURS = 24       # reuse a listing this young without asking the archive again
+STALE_DAYS = 7         # if the archive is down (it often answers 503), fall back to a listing this old
+RETRY_WAIT = 5.0
 
 PEOPLE = re.compile(r"(staff|directory|faculty|people|team|leadership|our-?team|org-?chart|organi[sz]ational-chart|"
                     r"contact-us|administration)", re.I)
@@ -47,18 +52,60 @@ def classify(url: str) -> str | None:
     return None
 
 
-def archived_urls(domain: str, limit: int = 2000, timeout: float = 90) -> list[dict]:
-    """People/document URLs on *.domain the Wayback Machine has captured: [{url, timestamp, kind, archive_url}]."""
+def _cache_path(domain: str, limit: int):
+    return SETTINGS.output_dir / "cache" / f"wayback_{re.sub(r'[^a-z0-9.-]', '_', domain.lower())}_{limit}.json"
+
+
+def _cached_rows(domain: str, limit: int, max_age: float) -> list | None:
+    try:
+        data = json.loads(_cache_path(domain, limit).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data["rows"] if time.time() - data.get("ts", 0) <= max_age else None
+
+
+def _fetch_rows(domain: str, limit: int, timeout: float) -> list:
+    """The CDX listing, from a fresh cache, the API (one retry for 5xx/timeouts), or a stale cache."""
+    fresh = _cached_rows(domain, limit, FRESH_HOURS * 3600)
+    if fresh is not None:
+        AUDIT.record("third-party", f"archived URLs for *.{domain}", "cache", service="Internet Archive (Wayback CDX)")
+        return fresh
     params = {"url": domain, "matchType": "domain", "output": "json", "fl": "original,timestamp,mimetype",
               "collapse": "urlkey", "filter": "statuscode:200", "limit": str(limit)}
-    try:
-        r = requests.get(CDX, params=params, headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
-        AUDIT.record("third-party", f"archived URLs for *.{domain}", f"HTTP {r.status_code}",
-                     service="Internet Archive (Wayback CDX)")
-        r.raise_for_status()
-        rows = r.json()
-    except (requests.RequestException, ValueError) as e:
-        raise WaybackError(f"Wayback Machine lookup failed: {e}") from e
+    last: Exception | None = None
+    for attempt in range(2):
+        if attempt:
+            time.sleep(RETRY_WAIT)
+        try:
+            r = requests.get(CDX, params=params, headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
+            AUDIT.record("third-party", f"archived URLs for *.{domain}", f"HTTP {r.status_code}",
+                         service="Internet Archive (Wayback CDX)")
+            r.raise_for_status()
+            rows = r.json()
+        except (requests.RequestException, ValueError) as e:
+            last = e
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status is not None and status < 500 and status != 429:
+                break  # a 4xx won't change on retry
+            continue
+        try:
+            path = _cache_path(domain, limit)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"ts": time.time(), "rows": rows}), encoding="utf-8")
+        except OSError:
+            pass
+        return rows
+    stale = _cached_rows(domain, limit, STALE_DAYS * 86400)
+    if stale is not None:
+        AUDIT.record("third-party", f"archived URLs for *.{domain}", "stale cache",
+                     service="Internet Archive (Wayback CDX)", detail=str(last)[:120])
+        return stale
+    raise WaybackError(f"Wayback Machine lookup failed: {last}") from last
+
+
+def archived_urls(domain: str, limit: int = 2000, timeout: float = 90) -> list[dict]:
+    """People/document URLs on *.domain the Wayback Machine has captured: [{url, timestamp, kind, archive_url}]."""
+    rows = _fetch_rows(domain, limit, timeout)
     seen, out = set(), []
     for row in rows[1:] if rows and rows[0] and rows[0][0] == "original" else rows:
         url, ts = row[0], row[1]

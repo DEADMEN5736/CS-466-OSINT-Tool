@@ -1,3 +1,4 @@
+import os
 """Hybrid retrieval pieces (BM25, RRF fusion, contextual headers, eval scoring) - no embeddings needed."""
 
 import sys
@@ -128,3 +129,23 @@ def test_search_only_answers_without_a_model(monkeypatch):
     out = qa.ask("Where do I reset my password at the service desk?")
     assert "no model wrote this answer" in out["answer"] and "Morgan Hall" in out["answer"]
     assert "........" not in out["answer"] and "Ann Lee" in out["answer"]
+
+
+def test_use_local_model_goes_offline_only_for_cached_models(monkeypatch):
+    from osint import rag
+
+    monkeypatch.setattr(rag, "_USER_OFFLINE", None)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(rag, "is_cached", lambda m: m == "cached/model")
+    assert rag.use_local_model("cached/model") is True
+    assert os.environ["HF_HUB_OFFLINE"] == "1"
+    assert rag.use_local_model("new/model") is False
+    assert os.environ["HF_HUB_OFFLINE"] == "0"
+
+
+def test_use_local_model_respects_user_setting(monkeypatch):
+    from osint import rag
+
+    monkeypatch.setattr(rag, "_USER_OFFLINE", "0")
+    monkeypatch.setattr(rag, "is_cached", lambda m: True)
+    assert rag.use_local_model("cached/model") is False

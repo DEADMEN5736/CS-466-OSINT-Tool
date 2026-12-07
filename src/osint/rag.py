@@ -86,9 +86,46 @@ class CachedEmbeddings(Embeddings):
         return self.inner.embed_query(text)
 
 
+_USER_OFFLINE = os.environ.get("HF_HUB_OFFLINE")
+
+
+def _set_offline(on: bool) -> None:
+    os.environ["HF_HUB_OFFLINE"] = "1" if on else "0"
+    try:  # huggingface_hub reads the variable once, when it is first imported
+        from huggingface_hub import constants
+
+        constants.HF_HUB_OFFLINE = on
+    except Exception:
+        pass
+
+
+def is_cached(model: str) -> bool:
+    try:
+        from huggingface_hub import try_to_load_from_cache
+
+        name = model if "/" in model else f"sentence-transformers/{model}"
+        return isinstance(try_to_load_from_cache(name, "config.json"), str)
+    except Exception:
+        return False
+
+
+def use_local_model(model: str) -> bool:
+    """Load `model` without contacting the Hugging Face Hub when it is already cached.
+
+    Otherwise every run asks huggingface.co for updates (slow, noisy, and fails offline). A model that
+    is not cached yet still downloads. An HF_HUB_OFFLINE value set by the user is left alone."""
+    if _USER_OFFLINE is not None:
+        return _USER_OFFLINE == "1"
+    cached = is_cached(model)
+    _set_offline(cached)
+    return cached
+
+
 @lru_cache(maxsize=1)
 def _embeddings():
     from langchain_huggingface import HuggingFaceEmbeddings
+
+    use_local_model(SETTINGS.embed_model)
 
     # Small (~90 MB), CPU-friendly; downloaded once from Hugging Face then cached.
     inner = HuggingFaceEmbeddings(model_name=SETTINGS.embed_model, encode_kwargs={"normalize_embeddings": True})
@@ -291,6 +328,7 @@ RERANK_POOL = int(os.getenv("OSINT_RERANK_POOL", "12"))
 def _cross_encoder():
     from sentence_transformers import CrossEncoder
 
+    use_local_model(RERANK_MODEL)
     return CrossEncoder(RERANK_MODEL, max_length=512)
 
 

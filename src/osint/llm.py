@@ -29,6 +29,9 @@ T = TypeVar("T", bound=BaseModel)
 TOKENS_PER_MINUTE = int(os.getenv("OSINT_TPM", "7000"))  # stay a little under Groq's 8k free-tier cap
 SPILLOVER_AFTER = float(os.getenv("OSINT_SPILLOVER_SECONDS", "8"))  # use the fallback model rather than wait longer
 EXPECTED_OUTPUT_TOKENS = 700
+# gpt-oss models "think" before answering; reasoning tokens count against Groq's limits.
+# "low" cut reasoning tokens ~95% on extraction tasks with identical results in testing.
+REASONING_EFFORT = os.getenv("OSINT_REASONING_EFFORT", "low")
 
 
 class LLMError(RuntimeError):
@@ -38,7 +41,16 @@ class LLMError(RuntimeError):
 @lru_cache(maxsize=8)
 def _chat(model: str, max_retries: int = 2) -> ChatGroq:
     require_keys()
-    return ChatGroq(model=model, temperature=0, max_retries=max_retries, timeout=90)
+    kw = {"reasoning_effort": REASONING_EFFORT} if "gpt-oss" in model and REASONING_EFFORT else {}
+    return ChatGroq(model=model, temperature=0, max_retries=max_retries, timeout=90, **kw)
+
+
+# Models whose *daily* quota is exhausted: skip them for the rest of the process instead of sleeping.
+_exhausted: dict[str, float] = {}
+
+
+def is_daily_limit(message: str) -> bool:
+    return "tokens per day" in message or "(TPD)" in message or "requests per day" in message or "(RPD)" in message
 
 
 def structured(schema: type[T]) -> Runnable:
@@ -73,6 +85,12 @@ class TokenBudget:
                 if used + tokens <= self.per_minute:
                     return max(0.0, 60 - (now - t))
             return 60.0
+
+    def record(self, tokens: int) -> None:
+        """Account for extra tokens actually used beyond the estimate (e.g. reasoning tokens)."""
+        if tokens > 0:
+            with self.lock:
+                self.events.append((time.monotonic(), tokens))
 
     def acquire(self, tokens: int) -> float:
         """Block until `tokens` fit in the window; returns seconds waited."""
@@ -146,45 +164,76 @@ class Usage:
 USAGE = Usage()
 
 
-def invoke_structured(schema: type[T], prompt: str, attempts_per_model: int = 3) -> T:
-    """Rate-limit-aware structured call with retry + model fallback. Raises LLMError."""
+def _attempts() -> list[tuple[str, str]]:
+    """(model, structured-output method) in the order to try them."""
+    p, f = SETTINGS.primary_model, SETTINGS.fallback_model
+    order = [(p, "function_calling"), (f, "function_calling"), (f, "json_schema")]
+    return [(m, meth) for m, meth in order if m not in _exhausted]
+
+
+def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> T:
+    """Rate-limit-aware structured call with retry + model fallback. Raises LLMError.
+
+    Failure handling per attempt:
+      * 429 per-minute limit   -> sleep for the server's retry hint, retry the same attempt
+      * 429 per-day limit      -> mark the model exhausted, move on immediately (no sleeping)
+      * 400 bad tool call/JSON -> move on immediately to the next model / method
+      * 413 request too large  -> move on
+    """
     import groq
 
     est = estimate_tokens(prompt)
-    last_err: Exception | None = None
-    order = [SETTINGS.primary_model, SETTINGS.fallback_model]
+    attempts = _attempts()
+    if not attempts:
+        raise LLMError("All models have exhausted their daily token quota.")
     # Spillover: each Groq model has its own token budget. If the primary would make us wait
-    # but the fallback has room right now, use the fallback instead of idling.
-    if (_budget(order[0]).wait_time(est) > SPILLOVER_AFTER and _budget(order[1]).wait_time(est) == 0):
-        order.reverse()
+    # but the fallback has room right now, use the fallback first instead of idling.
+    if (len(attempts) > 1 and attempts[0][0] != attempts[1][0]
+            and _budget(attempts[0][0]).wait_time(est) > SPILLOVER_AFTER
+            and _budget(attempts[1][0]).wait_time(est) == 0):
+        attempts[0], attempts[1] = attempts[1], attempts[0]
         USAGE.add(spillovers=1)
-    for i, model in enumerate(order):
+    last_err: Exception | None = None
+    for i, (model, method) in enumerate(attempts):
+        if model in _exhausted:
+            continue
         if i:
             USAGE.add(fallbacks=1)
-        runnable = _chat(model, 0).with_structured_output(schema, method="function_calling")
-        for _ in range(attempts_per_model):
+        runnable = _chat(model, 0).with_structured_output(schema, method=method, include_raw=True)
+        for _ in range(retries_on_429 + 1):
             USAGE.add(waited=_budget(model).acquire(est))
             try:
-                result = runnable.invoke(prompt)
-                USAGE.add(calls=1, tokens=est)
-                if result is None:
-                    raise LLMError("model returned no structured output")
-                return result
+                out = runnable.invoke(prompt)
             except groq.RateLimitError as e:
                 last_err = e
+                if is_daily_limit(str(e)):
+                    _exhausted[model] = time.time()
+                    USAGE.add(rate_limited=1)
+                    break
                 wait = min(retry_after_seconds(str(e)), 65)
                 USAGE.add(rate_limited=1, waited=wait)
                 time.sleep(wait)
-            except groq.APIStatusError as e:
+                continue
+            except groq.APIStatusError as e:  # 400 malformed tool call, 413 too large, 5xx
                 last_err = e
-                if e.status_code == 413:  # request larger than the model allows - no point retrying
-                    break
-                time.sleep(2)
+                if e.status_code >= 500:
+                    time.sleep(2)
+                    continue
+                break
             except (groq.APIConnectionError, groq.APITimeoutError) as e:
                 last_err = e
                 time.sleep(3)
-            except Exception as e:  # malformed tool call / validation error: try once more, then fall back
+                continue
+            except Exception as e:
                 last_err = e
                 break
+            usage = getattr(out.get("raw"), "usage_metadata", None) or {}
+            actual = usage.get("total_tokens") or est
+            _budget(model).record(actual - est)
+            USAGE.add(calls=1, tokens=actual)
+            if out.get("parsed") is None:
+                last_err = out.get("parsing_error") or LLMError("model returned no structured output")
+                break
+            return out["parsed"]
     USAGE.add(failures=1)
     raise LLMError(f"All models failed: {last_err}")

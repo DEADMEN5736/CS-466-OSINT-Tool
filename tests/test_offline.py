@@ -141,11 +141,13 @@ def test_write_report(tmp_path):
         "employees": [{"name": "Jane Doe", "title": "CEO", "department": None, "email": "jdoe@x.com",
                        "phone": None, "location": None, "source_url": "https://x.com/team"}],
         "role_contacts": [], "documents": [], "pages_visited": [], "errors": [],
-        "summary": {"executive_summary": "ok", "email_format": "flast", "key_risks": [], "recommendations": []},
+        "summary": {"executive_summary": "ok", "email_format": "flast", "findings": [
+            {"title": "T", "severity": "high", "category": "other", "evidence": "e", "recommendation": "r", "source": "LLM analysis"}]},
     }
     p = write_report(state, tmp_path / "r.xlsx")
     wb = load_workbook(p)
-    assert wb.sheetnames == ["Summary", "Employees", "Role Contacts", "Org Social Accounts", "Documents", "Crawl Log"]
+    assert wb.sheetnames == ["Summary", "Findings", "Employees", "Role Contacts", "Org Social Accounts", "Documents", "Crawl Log"]
+    assert wb["Findings"]["A2"].value == "HIGH"
     assert wb["Employees"]["A2"].value == "Jane Doe"
 
 
@@ -220,7 +222,7 @@ def test_spillover_uses_fallback_when_primary_is_busy(monkeypatch):
 
         def invoke(self, prompt):
             calls.append(self.model)
-            return TargetCompany(name="X")
+            return {"raw": None, "parsed": TargetCompany(name="X"), "parsing_error": None}
 
     class FakeChat:
         def __init__(self, model):
@@ -231,7 +233,71 @@ def test_spillover_uses_fallback_when_primary_is_busy(monkeypatch):
 
     monkeypatch.setattr(llm, "_chat", lambda model, retries=2: FakeChat(model))
     monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
     primary = llm._budget(llm.SETTINGS.primary_model)
     primary.events.append((llm.time.monotonic(), primary.per_minute))  # primary is full
     assert llm.invoke_structured(TargetCompany, "hello").name == "X"
     assert calls == [llm.SETTINGS.fallback_model]
+
+
+def test_profile_folders_and_listing_preference():
+    from osint.tools.crawler import people_page_score, profile_folders
+
+    names = ["amy-bacon", "rob-prescott", "jane-q-doe", "ye-li", "dan-yee"] * 4
+    urls = [f"https://www.x.edu/faculty-staff/{n}{'' if i < 5 else '-' + 'abcdefghijklmnopqrst'[i] * 2}/"
+            for i, n in enumerate(names)]
+    urls += ["https://www.x.edu/news/2024/05/", "https://www.x.edu/academics/las/staff"]
+    folders = profile_folders(urls)
+    assert folders == {"www.x.edu/faculty-staff"}
+    listing = people_page_score("https://www.x.edu/academics/las/staff", folders)
+    profile = people_page_score("https://www.x.edu/faculty-staff/amy-bacon/", folders)
+    assert listing > profile == 1
+
+
+def _fake_groq_error(cls, status, message):
+    import httpx
+
+    req = httpx.Request("POST", "https://api.groq.com")
+    return cls(message, response=httpx.Response(status, request=req), body=None)
+
+
+def test_daily_limit_and_bad_tool_call_skip_without_waiting(monkeypatch):
+    import groq
+
+    from osint import llm
+
+    calls, sleeps = [], []
+    errors = {
+        (llm.SETTINGS.primary_model, "function_calling"):
+            _fake_groq_error(groq.RateLimitError, 429, "Rate limit reached on tokens per day (TPD): Limit 200000. "
+                                                       "Please try again in 6m54s."),
+        (llm.SETTINGS.fallback_model, "function_calling"):
+            _fake_groq_error(groq.BadRequestError, 400, "Failed to parse tool call arguments as JSON"),
+    }
+
+    class FakeChat:
+        def __init__(self, model):
+            self.model = model
+
+        def with_structured_output(self, schema, method, include_raw):
+            model = self.model
+
+            class R:
+                def invoke(self, prompt):
+                    calls.append((model, method))
+                    if (model, method) in errors:
+                        raise errors[(model, method)]
+                    return {"raw": None, "parsed": TargetCompany(name="ok"), "parsing_error": None}
+            return R()
+
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: FakeChat(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
+    assert llm.invoke_structured(TargetCompany, "x").name == "ok"
+    assert calls[-1] == (llm.SETTINGS.fallback_model, "json_schema")
+    assert sleeps == []                                         # never slept on a daily limit
+    assert llm.SETTINGS.primary_model in llm._exhausted
+    calls.clear()
+    llm.invoke_structured(TargetCompany, "y")                    # exhausted model is skipped entirely
+    assert all(m != llm.SETTINGS.primary_model for m, _ in calls)

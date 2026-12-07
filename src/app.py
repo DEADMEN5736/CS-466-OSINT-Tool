@@ -133,7 +133,9 @@ with report_tab:
             st.markdown(f"**Since last scan ({ch.get('previous_saved_at')}):** "
                         f"+{len(ch.get('people_added', []))} / −{len(ch.get('people_removed', []))} people · "
                         f"{len(ch.get('people_changed', []))} changed fields · "
-                        f"+{len(ch.get('documents_added', []))} documents")
+                        f"+{len(ch.get('documents_added', []))} documents"
+                        + (f" · {len(ch.get('people_not_rechecked', []))} not re-checked"
+                           if ch.get("people_not_rechecked") else ""))
 
         tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors"])
         with tabs[0]:

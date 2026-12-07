@@ -38,3 +38,21 @@ def test_changes_sheet(tmp_path):
     p = write_report({"changes": changes, "employees": [], "summary": {}}, tmp_path / "r.xlsx")
     rows = list(load_workbook(p)["Changes"].iter_rows(values_only=True))
     assert ("Person added", "Ann Lee", None, None) in rows and ("Person removed", "Bob Ray", None, None) in rows
+
+
+def test_diff_separates_turnover_from_crawl_coverage():
+    ok = lambda *urls: [{"url": u, "status": "ok"} for u in urls]  # noqa: E731
+    old = {"saved_at": "t0", "pages_visited": ok("https://x.edu/it/staff/", "https://x.edu/hr/staff"),
+           "employees": [{"name": "Ann Lee", "source_url": "https://x.edu/it/staff/"},     # page re-read, gone
+                         {"name": "Bob Ray", "source_url": "https://x.edu/hr/staff"}],     # page not re-read
+           "documents": [{"url": "https://x.edu/a.pdf"}, {"url": "https://x.edu/b.pdf"}]}
+    new = {"pages_visited": ok("https://x.edu/it/staff", "https://x.edu/alumni/team")
+           + [{"url": "https://x.edu/a.pdf", "status": "error"}],
+           "employees": [{"name": "Cy Dunn", "source_url": "https://x.edu/it/staff"},       # real new hire
+                         {"name": "Di Fox", "source_url": "https://x.edu/alumni/team"}],    # page new this run
+           "documents": []}
+    d = diff_runs(old, new)
+    assert d["people_removed"] == ["Ann Lee"] and d["people_not_rechecked"] == ["Bob Ray"]
+    assert d["people_added"] == ["Cy Dunn"] and d["people_newly_covered"] == ["Di Fox"]
+    assert d["documents_removed"] == ["https://x.edu/a.pdf"] and d["documents_not_rechecked"] == ["https://x.edu/b.pdf"]
+    assert "1 on pages not re-checked" in describe(d)

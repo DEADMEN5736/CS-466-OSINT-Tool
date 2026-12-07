@@ -201,6 +201,8 @@ def write_report(state: dict, path: Path) -> Path:
                  for c in ch.get("people_changed", [])]
         rows += [["Document added", u, "", ""] for u in ch.get("documents_added", [])]
         rows += [["Document removed", u, "", ""] for u in ch.get("documents_removed", [])]
+        rows += [["Person on newly crawled page", n, "", ""] for n in ch.get("people_newly_covered", [])]
+        rows += [["Person not re-checked (page not crawled)", n, "", ""] for n in ch.get("people_not_rechecked", [])]
         rows += [["Email security", c["field"], c["old"], c["new"]] for c in ch.get("email_security_changes", [])]
         ws_ch = _sheet(wb, "Changes", ["Change", "Item", "Before", "After"], rows or [["No changes", "", "", ""]],
                        [18, 60, 35, 35])

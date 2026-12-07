@@ -124,14 +124,39 @@ def test_target_website_normalized():
 
 def test_validate_input_rejects_unauthorized_and_bad_input():
     assert validate_input({"address": "1501 W Bradley Ave", "authorized": False})["status"] == "failed"
-    assert validate_input({"address": "", "authorized": True})["status"] == "failed"
-    assert validate_input({"address": "https://evil.com", "authorized": True})["status"] == "failed"
+    nothing = validate_input({"address": "", "company_name": " ", "website": "", "authorized": True})
+    assert nothing["status"] == "failed" and any("at least one" in e for e in nothing["errors"])
+    assert validate_input({"address": "abc", "authorized": True})["status"] == "failed"
+
+
+def test_validate_input_accepts_any_single_field(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setenv("TAVILY_API_KEY", "test")
+    assert validate_input({"company_name": "Bradley University", "authorized": True})["status"] == "ok"
+    assert validate_input({"address": "1501 W Bradley Ave, Peoria", "authorized": True})["status"] == "ok"
+    out = validate_input({"website": "bradley.edu", "authorized": True})
+    assert out["status"] == "ok" and out["website"] == "https://bradley.edu"
+
+
+def test_url_typed_into_address_or_company_becomes_the_website(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setenv("TAVILY_API_KEY", "test")
+    out = validate_input({"address": "https://www.bradley.edu", "authorized": True})
+    assert out["status"] == "ok" and out["website"] == "https://www.bradley.edu" and out["address"] is None
+    out = validate_input({"company_name": "bradley.edu", "authorized": True})
+    assert out["website"] == "https://bradley.edu" and out["company_name"] is None
+    # ordinary names and addresses with dots are left alone
+    out = validate_input({"address": "100 N. Main St., St. Louis", "company_name": "Acme Inc.", "authorized": True})
+    assert out["website"] is None and out["company_name"] == "Acme Inc."
 
 
 def test_routing():
     assert route_after_geocode({"target": {"website": "https://x.com"}}) == "infra_recon"
     assert route_after_geocode({"location": {}, "company_name": None}) == "fail"
-    assert route_after_geocode({"location": {"lat": 1}, "company_name": None}) == "resolve_target"
+    assert route_after_geocode({"location": {"lat": 1}, "address": "1 Main St", "company_name": None}) == "resolve_target"
+    assert route_after_geocode({"location": {}, "address": None, "company_name": "Acme"}) == "resolve_target"
+    assert route_after_geocode({"location": {}, "address": "1 Main St", "company_name": None}) == "resolve_target"
+    assert route_after_geocode({"status": "failed", "website": "https://x.com"}) == "fail"
     assert route_after_resolve({"target": {"website": None}}) == "fail"
     assert route_after_resolve({"target": {"website": "https://x.com"}}) == "infra_recon"
     assert route_after_discover({"people_urls": [], "doc_urls": []}) == "summarize"

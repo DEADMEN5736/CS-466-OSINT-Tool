@@ -40,10 +40,12 @@ st.caption("Passive reconnaissance: physical address → organization → websit
 # ----------------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Target")
+    st.caption("Fill in **any one** field. Each extra field narrows the match.")
     address = st.text_input("Street address", "1501 W Bradley Ave, Peoria, IL 61625")
-    company = st.text_input("Company name (optional)", "Bradley University",
-                            help="Helps pick the right tenant when a building houses several organizations.")
-    website = st.text_input("In-scope website (optional)", key="website_input",
+    company = st.text_input("Company name", "Bradley University",
+                            help="Alone, the organization is found by name. With an address, it picks the "
+                                 "right tenant when a building houses several organizations.")
+    website = st.text_input("In-scope website", key="website_input",
                             placeholder="https://www.example.com",
                             help="From the engagement letter. When set, the tool crawls exactly this site "
                                  "instead of guessing the target from map data and search.")
@@ -86,7 +88,7 @@ def _use_website(url: str) -> None:
 
 # ----------------------------------------------------------------------------- run
 if run:
-    state = initial_state(address, company or None, authorized, max_pages, website or None)
+    state = initial_state(address or None, company or None, authorized, max_pages, website or None)
     final: dict = dict(state)
     with st.status("Running workflow…", expanded=True) as status:
         try:

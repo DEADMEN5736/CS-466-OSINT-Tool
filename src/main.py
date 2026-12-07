@@ -1,7 +1,9 @@
 """Command-line entry point.
 
-Usage:
+Usage (give any one of address, --company or --website; more narrows the match):
     python src/main.py "1501 W Bradley Ave, Peoria, IL 61625" --company "Bradley University" --authorized
+    python src/main.py --company "Bradley University" --authorized
+    python src/main.py --website bradley.edu --authorized
 """
 
 from __future__ import annotations
@@ -19,13 +21,15 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="LLM-powered OSINT recon: physical address -> Excel intel report")
-    ap.add_argument("address", help="Street address of the target organization")
-    ap.add_argument("--company", help="Optional company name to disambiguate multi-tenant buildings")
+    ap.add_argument("address", nargs="?", default=None, help="Street address of the target organization (optional)")
+    ap.add_argument("--company", help="Company name (alone, or to pick the right tenant at an address)")
     ap.add_argument("--website", help="In-scope website from the engagement letter (skips guessing the target)")
     ap.add_argument("--max-pages", type=int, default=None, help="Page budget for the crawl (default from config)")
     ap.add_argument("--authorized", action="store_true",
                     help="Confirm you are authorized to perform reconnaissance against this target")
     args = ap.parse_args(argv)
+    if not (args.address or args.company or args.website):
+        ap.error("give at least one of: an address, --company or --website")
 
     state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website)
     final: dict = dict(state)

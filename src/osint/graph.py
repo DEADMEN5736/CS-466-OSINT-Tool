@@ -84,7 +84,7 @@ from .tools.search import SearchError, web_search
 
 class ReconState(TypedDict, total=False):
     # inputs
-    address: str
+    address: str | None
     company_name: str | None
     website: str | None  # in-scope site from the engagement letter; skips target guessing
     authorized: bool
@@ -153,21 +153,36 @@ def _unsafe_target(website: str | None) -> str | None:
 
 
 def validate_input(state: ReconState) -> dict:
-    """Guardrail node: reject empty/garbage input and require an explicit authorization ack."""
-    address = (state.get("address") or "").strip()
+    """Guardrail node: reject empty/garbage input and require an explicit authorization ack.
+
+    Any one of address, company name or website is enough. A URL typed into the address or
+    company field is treated as the website, since that is clearly what the operator meant.
+    """
+    address = (state.get("address") or "").strip() or None
     company = (state.get("company_name") or "").strip() or None
+    website = (state.get("website") or "").strip() or None
+    notes = []
+    for field in ("address", "company"):
+        value = address if field == "address" else company
+        if value and _looks_like_website(value):
+            if not website:
+                website = value
+                notes.append(f"{value!r} looks like a website, so it is used as the in-scope website.")
+            if field == "address":
+                address = None
+            else:
+                company = None
     problems = []
     if not state.get("authorized"):
         problems.append("Authorization not confirmed. Only run reconnaissance against targets you are permitted to assess.")
-    if len(address) < 5:
-        problems.append("Address is empty or too short.")
-    elif len(address) > 300:
+    if not (address or company or website):
+        problems.append("Enter at least one of: street address, company name or website.")
+    if address and len(address) < 5:
+        problems.append("Address is too short.")
+    elif address and len(address) > 300:
         problems.append("Address is too long (max 300 characters).")
-    elif address.lower().startswith(("http://", "https://")):
-        problems.append("Please enter a physical street address, not a URL.")
     if company and len(company) > 120:
         problems.append("Company name is too long.")
-    website = (state.get("website") or "").strip() or None
     if website:
         website = TargetCompany.normalize_website(website)
         host = urlparse(website).hostname or ""
@@ -182,8 +197,16 @@ def validate_input(state: ReconState) -> dict:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "website": website, "status": "ok",
             "max_pages": int(state.get("max_pages") or SETTINGS.max_pages),
-            "log": [f"Input accepted: address={address!r}" + (f", company={company!r}" if company else "")
-                    + (f", website={website!r}" if website else "")]}
+            "log": notes + ["Input accepted: " + ", ".join(
+                f"{k}={v!r}" for k, v in (("address", address), ("company", company), ("website", website)) if v)]}
+
+
+def _looks_like_website(value: str) -> bool:
+    """'https://x.com', 'www.x.com' or 'x.edu' - not 'St. Louis' or '1501 W Bradley Ave.'."""
+    v = value.strip().lower()
+    if v.startswith(("http://", "https://", "www.")):
+        return True
+    return " " not in v and bool(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(/\S*)?", v))
 
 
 def _operator_target(state: ReconState) -> dict:
@@ -200,9 +223,14 @@ def _operator_target(state: ReconState) -> dict:
 
 
 def geocode(state: ReconState) -> dict:
+    """Locate the address on the map, or the company by name when no address was given."""
     fixed = _operator_target(state)
+    address, company = state.get("address"), state.get("company_name")
+    if not address and not company:  # website only: nothing to look up on the map
+        return {"location": {}, "candidates": [], **{k: v for k, v in fixed.items() if k != "log"},
+                "log": ["No address or company given - map lookup skipped."] + fixed.get("log", [])}
     try:
-        geo = geocode_address(state["address"], state.get("company_name"))
+        geo = geocode_address(address, company) if address else geocode_address(company)
     except GeocodeError as e:
         out = {"location": {}, "candidates": [], "errors": [str(e)], "log": [f"Geocoding failed: {e}"]}
         if fixed:
@@ -239,16 +267,22 @@ def geocode(state: ReconState) -> dict:
         chosen = None
     if chosen:
         update["target"] = TargetCompany(name=chosen.name, website=chosen.website, confidence="high",
-                                         reasoning="Matched directly from OpenStreetMap data at this address.").model_dump()
+                                         reasoning="Matched directly from OpenStreetMap data "
+                                                   + ("at this address." if address else "for this name.")).model_dump()
         update["log"].append(f"Target identified from map data: {chosen.name} -> {chosen.website}")
     return update
 
 
 def resolve_target(state: ReconState) -> dict:
     """Agentic step: web search + LLM reasoning to decide which organization / website is the target."""
-    company = state.get("company_name")
-    address = state.get("location", {}).get("display_name") or state["address"]
-    queries = [f"{company} {address} official website"] if company else [f"company office located at {state['address']}"]
+    company, given = state.get("company_name"), state.get("address")
+    located = state.get("location", {}).get("display_name")
+    if company and given:
+        queries = [f"{company} {located or given} official website"]
+    elif company:
+        queries = [f"{company} official website"]
+    else:
+        queries = [f"company office located at {given}"]
     results, errors = [], []
     for q in queries:
         try:
@@ -263,9 +297,11 @@ def resolve_target(state: ReconState) -> dict:
     prompt = (
         "You are assisting an authorized OSINT reconnaissance engagement. Identify the organization the user is "
         "targeting and its OFFICIAL website root URL (not a directory, review, social media or news site).\n\n"
-        f"Street address: {state['address']}\nGeocoded as: {address}\n"
-        f"Company name given by user: {company or '(none - choose the most prominent organization at this address)'}\n\n"
-        f"Organizations on the map near the address:\n" +
+        "Use whatever the user gave; fields marked (not given) are unknown. Prefer the closest match to "
+        "everything that was given.\n"
+        f"Street address: {given or '(not given)'}\nMap location: {located or '(not found)'}\n"
+        f"Company name given by user: {company or '(not given - choose the most prominent organization at this address)'}\n\n"
+        f"Organizations on the map near that location:\n" +
         "\n".join(f"- {c['name']} ({c['category']}) website={c['website']} distance={c['distance_m']}m" for c in cands) +
         f"\n\n{UNTRUSTED_NOTE}\nWeb search results:\n" +
         fence("\n".join(f"- {r['title']} | {r['url']} | {r['content'][:200]}" for r in results), "search_results") +
@@ -816,8 +852,8 @@ def route_after_geocode(state: ReconState) -> str:
         return "fail"
     if state.get("target", {}).get("website"):
         return "infra_recon"
-    if not state.get("location") and not state.get("company_name"):
-        return "fail"  # address not found and nothing else to search for
+    if not state.get("address") and not state.get("company_name"):
+        return "fail"  # nothing to search for (a website-only run always has a target by now)
     return "resolve_target"
 
 
@@ -883,7 +919,7 @@ def get_graph():
     return GRAPH
 
 
-def initial_state(address: str, company_name: str | None = None, authorized: bool = False,
+def initial_state(address: str | None = None, company_name: str | None = None, authorized: bool = False,
                   max_pages: int | None = None, website: str | None = None) -> ReconState:
     return ReconState(address=address, company_name=company_name, website=website, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,

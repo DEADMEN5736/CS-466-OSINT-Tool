@@ -159,3 +159,54 @@ def test_low_confidence_target_is_not_crawled(offline, monkeypatch):
     assert final["status"] == "failed"
     assert any("Target uncertain" in e for e in final["errors"])
     assert not final.get("pages_visited")
+
+
+def _spy_search(monkeypatch):
+    queries = []
+
+    def search(q, max_results=5, include_domains=None):
+        if include_domains is None:
+            queries.append(q)
+            return [{"title": "X University", "url": SITE, "content": "Official site"}]
+        return []
+    monkeypatch.setattr(graph, "web_search", search)
+    return queries
+
+
+def test_company_name_alone_is_enough(offline, monkeypatch):
+    looked_up = []
+    monkeypatch.setattr(graph, "geocode_address", lambda a, c=None: looked_up.append((a, c)) or GeocodeResult(
+        lat=40.7, lon=-89.6, display_name="X University, Peoria", candidates=[]))
+    queries = _spy_search(monkeypatch)
+    final = graph.build_graph().invoke(graph.initial_state(None, "X University", authorized=True, max_pages=4))
+    assert final["status"] != "failed", final["errors"]
+    assert looked_up == [("X University", None)]               # found on the map by name
+    assert queries == ["X University official website"]       # no "None" in the search
+    assert final["target"]["website"] == SITE and final.get("report_path")
+
+
+def test_address_alone_is_enough(offline, monkeypatch):
+    queries = _spy_search(monkeypatch)
+    final = graph.build_graph().invoke(graph.initial_state("1 Main St, Peoria, IL", None, authorized=True, max_pages=4))
+    assert final["status"] != "failed", final["errors"]
+    assert queries == ["company office located at 1 Main St, Peoria, IL"]
+    assert final["target"]["website"] == SITE
+
+
+def test_website_alone_is_enough(offline, monkeypatch):
+    def no_lookup(*a, **k):
+        raise AssertionError("nothing to geocode in a website-only run")
+    monkeypatch.setattr(graph, "geocode_address", no_lookup)
+    final = graph.build_graph().invoke(graph.initial_state(website="www.x.edu", authorized=True, max_pages=4))
+    assert final["status"] != "failed", final["errors"]
+    assert final["target"]["website"] == "https://www.x.edu" and final.get("report_path")
+
+
+def test_unfound_company_still_searched(offline, monkeypatch):
+    def not_found(a, c=None):
+        raise graph.GeocodeError("not found")
+    monkeypatch.setattr(graph, "geocode_address", not_found)
+    queries = _spy_search(monkeypatch)
+    final = graph.build_graph().invoke(graph.initial_state(company_name="X University", authorized=True, max_pages=4))
+    assert final["status"] != "failed", final["errors"]
+    assert queries == ["X University official website"]

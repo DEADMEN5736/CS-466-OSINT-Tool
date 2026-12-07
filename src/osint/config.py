@@ -43,12 +43,12 @@ def tracing_enabled() -> bool:
     return flag and bool(os.getenv("LANGSMITH_API_KEY") or os.getenv("LANGCHAIN_API_KEY"))
 
 
-def run_config(address: str, company: str | None) -> dict:
+def run_config(address: str | None, company: str | None) -> dict:
     """RunnableConfig for graph runs: names/tags/metadata show up in the LangSmith UI."""
     return {
         "run_name": "osint-recon",
         "tags": ["osint", "cs466"],
-        "metadata": {"address": address, "company": company or ""},
+        "metadata": {"address": address or "", "company": company or ""},
     }
 
 

@@ -1033,3 +1033,26 @@ def test_department_copied_from_title_is_replaced_by_page_heading(monkeypatch):
     depts = {e["name"]: e["department"] for e in out["employees"]}
     assert depts == {"Colleen Slane": "Education Department Faculty & Staff",
                      "Juan Ríos Vega": "Education Department Faculty & Staff"}
+
+
+def test_role_mailbox_on_two_pages_is_listed_once(monkeypatch):
+    from osint import graph
+    from osint.models import Employee, PageExtraction, RoleContact
+    from osint.tools.crawler import FetchedPage
+
+    def fake_llm(schema, prompt):
+        return PageExtraction(employees=[Employee(name="Ann Lee", title="Director")],
+                              role_contacts=[RoleContact(label="President's Office",
+                                                                       email="president@x.edu")])
+
+    class F:
+        def fetch_page(self, url):
+            phone = " (309) 555-0100" if url.endswith("/b") else ""
+            return FetchedPage(url=url, content_type="html", links=[], html="<h3>Ann Lee</h3><p>president@x.edu</p>",
+                               text="Ann Lee Director. Write to president@x.edu" + phone)
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: F())
+    monkeypatch.setattr(graph, "invoke_structured", fake_llm)
+    out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu",
+                                "people_urls": ["https://x.edu/a", "https://x.edu/b"]})
+    assert [r["email"] for r in out["role_contacts"]] == ["president@x.edu"]

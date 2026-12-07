@@ -184,6 +184,7 @@ def profile_title(html: str, name: str) -> str | None:
     return None
 
 
+LABEL_CHARS = 60
 ROLE_HINT = re.compile(r"^(help|service|support|info|office|admin|contact|hr|it|tech|desk|dean|president|"
                        r"provost|center|centre|dept|department|team|staff|security|police|payroll|benefits|"
                        r"finance|records|registrar|admissions|alumni|media|news|web)", re.I)
@@ -200,6 +201,29 @@ def _looks_personal(label: str, local: str) -> bool:
     return len(last) >= 3 and last[:4] in local
 
 
+def spelled_label(local: str, text: str) -> str | None:
+    """The phrase on the page that a run-together mailbox name spells: 'centerforcybersecurity' ->
+    'Center for Cybersecurity', 'campusrec' -> 'Campus Recreation' (prefix of the phrase's last word)."""
+    key = re.sub(r"[^a-z]", "", local.lower())
+    if len(key) < 6:
+        return None
+    words = re.findall(r"[A-Za-z][A-Za-z'&-]*", text)
+    best = None
+    for i in range(len(words)):
+        compact = ""
+        for j in range(i, min(i + 6, len(words))):
+            compact += re.sub(r"[^a-z]", "", words[j].lower())
+            if not key.startswith(compact[:len(key)]):
+                break
+            if compact == key or (compact.startswith(key) and len(compact) - len(key) < len(words[j])):
+                phrase = " ".join(words[i:j + 1])
+                if compact == key:
+                    return phrase
+                best = best or phrase
+                break
+    return best
+
+
 def role_contacts(html: str, people: list[dict]) -> list[dict]:
     """Shared mailboxes on the page (helpdesk@, president@, centerfor...@) that belong to no listed person,
     labelled by the link text or the nearest heading above them."""
@@ -207,6 +231,7 @@ def role_contacts(html: str, people: list[dict]) -> list[dict]:
         return []
     soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
     taken = {(p.get("email") or "").lower() for p in people}
+    page_text = soup.get_text(" ", strip=True)
     found = []  # (email, node) in page order: visible addresses and mailto: links
     for node in soup.find_all(string=EMAIL):
         found += [(e, node) for e in EMAIL.findall(str(node))]
@@ -225,19 +250,20 @@ def role_contacts(html: str, people: list[dict]) -> list[dict]:
         if not ROLE_HINT.search(local) and "." not in local and len(local) <= 8:
             continue  # looks like a personal handle (jdoe@), not a role mailbox
         seen.add(email)
-        label = None
         link = node if getattr(node, "name", None) == "a" else node.find_parent("a")
         link_text = _clean(link.get_text(" ", strip=True)) if link else ""
-        if link_text and not EMAIL.fullmatch(link_text):
-            label = link_text
-        if not label:
-            head = node.find_previous(["h1", "h2", "h3", "h4", "strong", "b"])
-            label = _clean(head.get_text(" ", strip=True)) if head else ""
-            if not label or is_name(label):
-                label = ""
+        head = node.find_previous(["h1", "h2", "h3", "h4", "strong", "b"])
+        head_text = _clean(head.get_text(" ", strip=True)) if head else ""
+        # a label is a short name for the mailbox, not a sentence ("The Office of the President leads...")
+        # (a link's own text may look like a name - "Campus Recreation" - and still be the mailbox's label)
+        label = next((t for t, from_heading in ((link_text, False), (head_text, True))
+                      if t and len(t) <= LABEL_CHARS and not EMAIL.fullmatch(t)
+                      and not (from_heading and is_name(t))), "")
         if label and _looks_personal(label, local):
             continue  # 'Juan Ríos Vega' -> jriosvega@: a person, not a role mailbox
-        out.append({"label": (label or local.replace(".", " ").title())[:80], "email": email, "phone": None})
+        if not label:
+            label = spelled_label(local, page_text) or local.replace(".", " ").title()
+        out.append({"label": label[:80], "email": email, "phone": None})
     return out
 
 

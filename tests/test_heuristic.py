@@ -191,3 +191,18 @@ def test_center_room_numbers_are_locations_not_titles():
 
 def test_accented_names_are_names():
     assert heuristic.is_name("Juan Ríos Vega") and heuristic.is_name("Renée Öztürk")
+
+
+def test_role_mailbox_labels_are_short_names_not_sentences():
+    html = """<main><h2>The Office of the President leads the university's strategic vision and mission every day</h2>
+    <p>Write to <a href="mailto:president@x.edu">president@x.edu</a></p>
+    <p>Questions for the Center for Cybersecurity? centerforcybersecurity@x.edu</p></main>"""
+    got = {r["email"]: r["label"] for r in heuristic.role_contacts(html, [])}
+    assert got["president@x.edu"] == "President"
+    assert got["centerforcybersecurity@x.edu"] == "Center for Cybersecurity"
+
+
+def test_spelled_label():
+    assert heuristic.spelled_label("campusrec", "Visit Campus Recreation now") == "Campus Recreation"
+    assert heuristic.spelled_label("it", "Information Technology") is None  # too short to trust
+    assert heuristic.spelled_label("helpdesk", "nothing here") is None

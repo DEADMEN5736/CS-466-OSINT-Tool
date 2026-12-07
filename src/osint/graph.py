@@ -757,8 +757,13 @@ def extract_people(state: ReconState) -> dict:
                 employees[key] = rec
         for rc in result.role_contacts:
             email, phone = analysis.verify_contact(rc.email, rc.phone, page.text)
-            if email or phone:
-                roles.append(RoleContactRecord(label=rc.label, email=email, phone=phone, source_url=page.url).model_dump())
+            if not (email or phone):
+                continue
+            same = next((r for r in roles if email and (r.get("email") or "").lower() == email.lower()), None)
+            if same:  # president@ listed on two pages is one mailbox: keep the first, fill its gaps
+                same["phone"] = same.get("phone") or phone
+                continue
+            roles.append(RoleContactRecord(label=rc.label, email=email, phone=phone, source_url=page.url).model_dump())
         slot["found"] = len(result.employees)
     log = [f"People extraction: {len(employees)} unique individuals, {len(roles)} role contacts "
            f"from {len(visited)} pages; {sum(1 for e in employees.values() if e.photo_url)} photos, "

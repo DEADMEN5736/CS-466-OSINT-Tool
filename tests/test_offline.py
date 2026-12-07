@@ -423,3 +423,44 @@ def test_reserve_model_is_last_resort_after_failures(monkeypatch):
     monkeypatch.setattr(llm, "RESERVE_MODELS", ["reserve/model"])
     assert llm.invoke_structured(TargetCompany, "a").name == "reserve/model"
     assert calls[-1] == ("reserve/model", "function_calling") and len(calls) == 4
+
+
+def test_attribution_rejects_neighbours_phone():
+    from osint.analysis import attribute_contacts
+
+    page = ("Faculty Directory. Dr. Jane Smith, Professor of Physics. jsmith@x.edu (309) 677-1234. "
+            "John Doe, Office Manager, Registrar, jdoe@x.edu. Admissions Office: admissions@x.edu 309-677-1000")
+    names = ["Dr. Jane Smith", "John Doe"]
+    assert attribute_contacts("Dr. Jane Smith", "jsmith@x.edu", "(309) 677-1234", page, names) == \
+        ("jsmith@x.edu", "(309) 677-1234")
+    assert attribute_contacts("John Doe", "jdoe@x.edu", "(309) 677-1234", page, names) == ("jdoe@x.edu", None)
+    # an email that matches the person's own name is kept wherever it sits
+    assert attribute_contacts("John Doe", "jdoe@x.edu", None, "jdoe@x.edu Jane Smith John Doe", names)[0] == "jdoe@x.edu"
+    # a generic mailbox listed under Jane is not John's
+    assert attribute_contacts("John Doe", "physics@x.edu", None,
+                              "John Doe, Registrar. Jane Smith physics@x.edu", names)[0] is None
+
+
+def test_attribution_keeps_shared_phone_and_unlocatable_names():
+    from osint.analysis import attribute_contacts
+
+    page = "Amy Bacon, Advisor, 309.677.2000. Rob Prescott, Advisor, 309.677.2000."
+    names = ["Amy Bacon", "Rob Prescott"]
+    assert attribute_contacts("Rob Prescott", None, "(309) 677-2000", page, names)[1] == "(309) 677-2000"
+    assert attribute_contacts("Amy Bacon", None, "(309) 677-2000", page, names)[1] == "(309) 677-2000"
+    # name not found in text (e.g. rendered differently) -> cannot judge, keep
+    assert attribute_contacts("Zed Q", "z@x.edu", None, page, names + ["Zed Q"]) == ("z@x.edu", None)
+    # contact before any name (header row) belongs to the first following name
+    assert attribute_contacts("Amy Bacon", None, "3096771111", "Call 309-677-1111 Amy Bacon Rob Prescott",
+                              names)[1] == "3096771111"
+
+
+def test_attribution_shared_surname_uses_first_name():
+    from osint.analysis import attribute_contacts
+
+    page = ("Kim Lake, Director, (309) 677-1000. Wade Helm, Specialist, (309) 677-2331. "
+            "Kirstin Hillenburg Lake, Technical Support Specialist, khillenburg@x.edu (309) 677-2396.")
+    names = ["Kim Lake", "Wade Helm", "Kirstin Hillenburg Lake"]
+    assert attribute_contacts("Kirstin Hillenburg Lake", "khillenburg@x.edu", "(309) 677-2396", page, names) == \
+        ("khillenburg@x.edu", "(309) 677-2396")
+    assert attribute_contacts("Kim Lake", None, "(309) 677-2396", page, names)[1] is None

@@ -359,7 +359,7 @@ def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
-    dropped = 0
+    dropped = misattributed = 0
     for url in state.get("people_urls", []):
         try:
             page = fetcher.fetch_page(url)
@@ -387,9 +387,13 @@ def extract_people(state: ReconState) -> dict:
         for s in page_org_socials:
             if s["url"] not in {o["url"] for o in org_socials}:
                 org_socials.append({**s, "source_url": page.url})
+        page_names = [e.name for e in result.employees]
         for emp in result.employees:
             email, phone = analysis.verify_contact(emp.email, emp.phone, page.text)
             dropped += int(bool(emp.email and not email)) + int(bool(emp.phone and not phone))
+            owned_email, owned_phone = analysis.attribute_contacts(emp.name, email, phone, page.text, page_names)
+            misattributed += int(bool(email and not owned_email)) + int(bool(phone and not owned_phone))
+            email, phone = owned_email, owned_phone
             m = media.get(emp.name, {})
             rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url,
                                     "photo_url": m.get("photo_url"), "social_links": m.get("social_links", []),
@@ -413,6 +417,8 @@ def extract_people(state: ReconState) -> dict:
            f"{len(org_socials)} organization social accounts."]
     if dropped:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
+    if misattributed:
+        log.append(f"Attribution check removed {misattributed} email/phone value(s) the page lists under a different person.")
     return {"employees": [e.model_dump() for e in employees.values()], "role_contacts": roles,
             "org_socials": org_socials,
             "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}

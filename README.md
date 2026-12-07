@@ -63,6 +63,7 @@ Q&A agent (create_agent + tools + memory)
    - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
    - Crawl guardrails: scope enforcement, robots.txt, rate limiting and size caps.
    - A **hallucination guard** drops any email or phone number the LLM reports unless it literally appears on the source page.
+   - An **attribution check** then drops a contact the page lists under a *different* person (the LLM sometimes copies a neighbour's phone onto the next directory card). Each occurrence belongs to the closest preceding name, with first names used to separate people who share a surname. On a saved Bradley run it kept 98 of 101 contacts; the 3 it removed were office numbers or mailboxes, not personal ones.
 6. **Monitoring (LangSmith).** Set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`, and every graph node, LLM call, tool call and fallback is traced (runs are named `osint-recon` / `osint-qa`).
 
 ### Error handling
@@ -167,7 +168,7 @@ src/
     models.py         Pydantic structured-output models
     llm.py            Groq LLMs with fallback
     rag.py            Chunking, embeddings, Chroma index, Q&A agent + middleware
-    analysis.py       Hallucination guard + email-format inference
+    analysis.py       Hallucination guard, contact attribution, email-format inference
     media.py          Photo / social-link / profile-link association
     enrich.py         Profile-page contact extraction + people merge reducer
     export.py         Excel writer

@@ -41,6 +41,76 @@ def _ascii(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
 
 
+def _positions(pattern: str, text: str) -> list[int]:
+    return [m.start() for m in re.finditer(pattern, text)]
+
+
+def _phone_pattern(phone: str) -> str | None:
+    d = digits(phone)[-10:]
+    return r"(?<!\d)" + r"\D{0,3}".join(d) + r"(?!\d)" if len(d) >= 7 else None
+
+
+def _owner(pos: int, name_pos: dict[str, list[int]]) -> str | None:
+    """The person a contact at `pos` belongs to: nearest name before it, else nearest name after it."""
+    before = [(pos - p, n) for n, ps in name_pos.items() for p in ps if p <= pos]
+    if before:
+        return min(before)[1]
+    after = [(p - pos, n) for n, ps in name_pos.items() for p in ps if p > pos]
+    return min(after)[1] if after else None
+
+
+def _locate_names(names: list[str], text: str) -> dict[str, list[int]]:
+    """Positions of each person's surname in `text`.
+
+    An occurrence preceded (within 60 chars) by the person's first name is a *full* match and
+    belongs to that person alone, so 'Kim Lake' cannot claim 'Kirstin Hillenburg Lake'.
+    """
+    full: dict[str, list[int]] = {}
+    surname_only: dict[str, list[int]] = {}
+    for n in names:
+        parts = _name_parts(n)
+        if not parts:
+            continue
+        hits = _positions(r"\b" + re.escape(parts[1]) + r"\b", text)
+        first = re.compile(r"\b" + re.escape(parts[0]) + r"\b")
+        f = [p for p in hits if first.search(text, max(0, p - 60), p)]
+        (full if f else surname_only)[n] = f or hits
+    claimed = {p for ps in full.values() for p in ps}
+    return {**full, **{n: [p for p in ps if p not in claimed] for n, ps in surname_only.items()}}
+
+
+def email_matches_name(email: str, name: str) -> bool:
+    parts = _name_parts(name)
+    local = email.split("@")[0].lower()
+    return bool(parts) and (parts[1].replace("-", "") in local.replace("-", "")
+                            or any(fn(*parts) == local for fn in PATTERNS.values()))
+
+
+def attribute_contacts(name: str, email: str | None, phone: str | None, page_text: str,
+                       page_names: list[str]) -> tuple[str | None, str | None]:
+    """Drop an email/phone that the page attributes to a *different* person.
+
+    The LLM sometimes copies a neighbour's phone onto the next card of a directory. Each
+    occurrence of the contact is owned by the closest preceding person name (cards and table
+    rows put the name first). The contact is kept if any occurrence is owned by `name`, if an
+    email visibly matches the person's name, or if the name cannot be located (cannot judge).
+    """
+    text = _ascii(page_text)
+    name_pos = _locate_names(list(dict.fromkeys(page_names + [name])), text)
+    if not name_pos.get(name):
+        return email, phone
+
+    def owned(pattern: str | None) -> bool:
+        hits = _positions(pattern, text) if pattern else []
+        return not hits or any(_owner(p, name_pos) == name for p in hits)
+
+    if email and not email_matches_name(email, name) and not owned(re.escape(email.lower())):
+        email = None
+    if phone and not owned(_phone_pattern(phone)):
+        phone = None
+    return email, phone
+
+
 def _name_parts(full_name: str) -> tuple[str, str] | None:
     # drop titles / suffixes / middle initials
     tokens = [t for t in re.split(r"[\s,]+", _ascii(full_name))

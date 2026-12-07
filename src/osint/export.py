@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .audit import describe as describe_audit
 from .attack import coverage, label as attack_label, map_finding
 from .analysis import exposure_score, high_value_targets, target_category
 
@@ -125,6 +126,7 @@ def write_report(state: dict, path: Path) -> Path:
         ("MITRE ATT&CK techniques", "\n".join(f"{t} ({n})" for t, n in coverage(summary.get("findings", [])))
                                     or "none"),
         ("LLM usage", state.get("llm_usage", "")),
+        ("Request audit", describe_audit(state["audit_summary"]) if state.get("audit_summary") else "n/a"),
         ("Time per step", ", ".join(f"{t['node']} {t['seconds']:.1f}s" for t in
                                     sorted(state.get("timings") or [], key=lambda t: -t["seconds"])) or "n/a"),
         ("Errors / warnings", "\n".join(state.get("errors", [])[:30])),
@@ -230,6 +232,13 @@ def write_report(state: dict, path: Path) -> Path:
                        [18, 60, 35, 35])
         ws_ch.append([])
         ws_ch.append([f"Compared with the run saved at {ch.get('previous_saved_at')}"])
+
+    if state.get("audit"):
+        ws_a = _sheet(wb, "Audit Log", ["Time", "Kind", "Service / host", "Request", "Outcome", "Detail"],
+                      [[a["time"], a["kind"], a["service"], a["url"], a["outcome"], a["detail"]]
+                       for a in state["audit"]], [20, 12, 34, 80, 22, 50])
+        ws_a.append([])
+        ws_a.append([describe_audit(state.get("audit_summary") or {})] if state.get("audit_summary") else [])
 
     _sheet(wb, "Crawl Log", ["URL", "Purpose", "Status", "Items found"],
            [[p["url"], p["purpose"], p["status"], p["found"]] for p in state.get("pages_visited", [])],

@@ -38,6 +38,8 @@ from langgraph.graph import END, START, StateGraph
 from . import analysis, attack
 from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
+from .audit import AUDIT
+from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
 from .llm import USAGE, invoke_structured
@@ -110,6 +112,8 @@ class ReconState(TypedDict, total=False):
     corpus: Annotated[list[dict], operator.add]  # raw text of every page/document, for RAG
     errors: Annotated[list[str], operator.add]
     injection_hits: Annotated[list[dict], operator.add]
+    audit: list[dict]  # every network request of the run (osint/audit.py)
+    audit_summary: dict
     timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
     # final
@@ -193,6 +197,7 @@ def validate_input(state: ReconState) -> dict:
     except ConfigError as e:
         problems.append(str(e))
     USAGE.reset()
+    AUDIT.reset()
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "website": website, "status": "ok",
@@ -815,6 +820,7 @@ def export(state: ReconState) -> dict:
     name = (state.get("scope_domain") or "target").replace(".", "_")
     path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
     changes, change_log = {}, []
+    audit_summary = AUDIT.summary(state.get("scope_domain"))
     try:  # compare with the previous saved run of the same domain
         prev = previous_run(SETTINGS.output_dir, state.get("scope_domain", ""))
         if prev:
@@ -823,16 +829,18 @@ def export(state: ReconState) -> dict:
     except Exception as e:  # history is a bonus; never block the report
         change_log = [f"Run comparison skipped: {e}"]
     try:
-        write_report({**state, "llm_usage": USAGE.describe(), "changes": changes}, path)
+        write_report({**state, "llm_usage": USAGE.describe(), "changes": changes,
+                      "audit": AUDIT.entries(), "audit_summary": audit_summary}, path)
     except Exception as e:
         return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
-    result = {"report_path": str(path), "llm_usage": USAGE.describe(), "changes": changes}
+    result = {"report_path": str(path), "llm_usage": USAGE.describe(), "changes": changes,
+              "audit": AUDIT.entries(), "audit_summary": audit_summary}
     try:  # full results as JSON so a run can be replayed in the UI without any API calls
         save_run({**state, **result}, path.with_suffix(".json"))
     except Exception as e:
         return {**result, "errors": [f"Could not save run JSON: {e}"],
                 "log": [USAGE.describe(), f"Report written to {path}"]}
-    return {**result, "log": [USAGE.describe(), _http_stats(), *change_log,
+    return {**result, "log": [USAGE.describe(), _http_stats(), describe_audit(audit_summary), *change_log,
                               "Time per step: " + describe_timings(state.get("timings") or []),
                               f"Report written to {path} (+ .json for replay)"]}
 

@@ -10,6 +10,7 @@ import re
 
 import requests
 
+from ..audit import AUDIT
 from ..config import SETTINGS
 
 CRTSH = "https://crt.sh/"
@@ -40,6 +41,8 @@ def fetch_ct_names(domain: str, timeout: float = 45) -> set[str]:
     try:
         r = requests.get(CRTSH, params={"q": f"%.{domain}", "output": "json"},
                          headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
+        AUDIT.record("third-party", f"certificates for %.{domain}", f"HTTP {r.status_code}",
+                     service="crt.sh (Certificate Transparency)")
         r.raise_for_status()
         rows = r.json()
     except (requests.RequestException, ValueError) as e:

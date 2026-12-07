@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 import requests
 
+from ..audit import AUDIT
 from ..config import SETTINGS
 from ..models import OrgCandidate
 
@@ -55,6 +56,7 @@ def _nominatim(query: str, limit: int = 5) -> list[dict]:
         headers=_headers(),
         timeout=SETTINGS.request_timeout,
     )
+    AUDIT.record("third-party", query, f"HTTP {resp.status_code}", service="OpenStreetMap Nominatim")
     resp.raise_for_status()
     return resp.json()
 
@@ -75,6 +77,8 @@ def _overpass_nearby(lat: float, lon: float, radius_m: int = 150) -> list[OrgCan
     out center tags 40;
     """
     resp = requests.post(OVERPASS, data={"data": q}, headers=_headers(), timeout=SETTINGS.request_timeout)
+    AUDIT.record("third-party", f"organizations within {radius_m} m of {lat:.5f},{lon:.5f}",
+                 f"HTTP {resp.status_code}", service="OpenStreetMap Overpass")
     resp.raise_for_status()
     out = []
     for el in resp.json().get("elements", []):

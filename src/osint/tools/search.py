@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from langchain_tavily import TavilySearch
 
+from ..audit import AUDIT
 from ..config import require_keys
 
 
@@ -15,14 +16,18 @@ def web_search(query: str, max_results: int = 5, include_domains: list[str] | No
     """Return a list of {title, url, content} dicts. Raises SearchError on API failure."""
     require_keys()
     tool = TavilySearch(max_results=max_results, include_domains=include_domains or None)
+    scope = f" (only {', '.join(include_domains)})" if include_domains else ""
     try:
         res = tool.invoke({"query": query})
     except Exception as e:  # network errors, quota, invalid key...
+        AUDIT.record("third-party", query, "error", type(e).__name__ + scope, service="Tavily search")
         raise SearchError(f"Tavily search failed for {query!r}: {e}") from e
     if isinstance(res, str):  # the tool returns an error string instead of raising in some cases
         raise SearchError(res)
     if isinstance(res, dict) and res.get("error"):
         raise SearchError(str(res["error"]))
+    AUDIT.record("third-party", query, f"{len(res.get('results', []))} results", scope.strip(),
+                 service="Tavily search")
     return [
         {"title": r.get("title", ""), "url": r.get("url", ""), "content": (r.get("content") or "")[:500]}
         for r in res.get("results", [])

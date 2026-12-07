@@ -26,6 +26,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from ..config import SETTINGS
+from ..audit import AUDIT
 
 MAX_BYTES = 15 * 1024 * 1024  # 15 MB (handbooks can be large PDFs)
 SSRF_GUARD = os.getenv("OSINT_SSRF_GUARD", "1") != "0"  # only fetch hosts that resolve to public IPs
@@ -220,12 +221,14 @@ class ScopedFetcher:
             try:
                 self._throttle()
                 r = self.session.get(root + "/robots.txt", timeout=SETTINGS.request_timeout)
+                AUDIT.record("target", root + "/robots.txt", f"HTTP {r.status_code}", "robots.txt")
                 if r.status_code >= 500:
                     rp.disallow_all = True
                     self.robots_notes[root] = f"robots.txt unreachable (HTTP {r.status_code}): site treated as disallowed (RFC 9309)"
                 else:
                     rp.parse(r.text.splitlines() if 200 <= r.status_code < 300 else [])
             except requests.RequestException as e:
+                AUDIT.record("target", root + "/robots.txt", "error", type(e).__name__)
                 rp.disallow_all = True
                 self.robots_notes[root] = f"robots.txt unreachable ({type(e).__name__}): site treated as disallowed (RFC 9309)"
             self._robots[root] = rp
@@ -242,18 +245,22 @@ class ScopedFetcher:
     # -- fetching --
     def get(self, url: str, timeout: float | None = None) -> requests.Response:
         if not in_scope(url, self.scope_domain):
+            AUDIT.record("blocked", url, "out of scope", f"scope *.{self.scope_domain}")
             raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
         if SSRF_GUARD:
             ok, why = host_is_public(urlparse(url).hostname or "")
             if not ok:
+                AUDIT.record("blocked", url, "non-public host", why)
                 raise OutOfScopeError(f"Blocked non-public host: {why}")
         if not self.robots_allows(url):
             p = urlparse(url)
             note = self.robots_notes.get(f"{p.scheme}://{p.netloc}")
+            AUDIT.record("blocked", url, "robots.txt", note or "disallowed")
             raise FetchError(f"Disallowed by robots.txt: {url}" + (f" - {note}" if note else ""))
         cached = self.cache.get(url)
         if cached:
             meta, body = cached
+            AUDIT.record("target", url, "cache", meta.get("error", ""))
             if meta.get("error"):
                 raise FetchError(f"{meta['error']} (cached failure)")
             return _cached_response(meta, body)
@@ -262,10 +269,14 @@ class ScopedFetcher:
             r = self.session.get(url, timeout=timeout or SETTINGS.request_timeout, stream=True, allow_redirects=True)
             r.raise_for_status()
         except requests.RequestException as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            AUDIT.record("target", url, f"HTTP {status}" if status else "error", type(e).__name__)
             if isinstance(e, (requests.Timeout, requests.HTTPError)):  # don't retry these again for a while
                 self.cache.put(url, {"url": url, "error": f"Failed to fetch {url}: {e}"})
             raise FetchError(f"Failed to fetch {url}: {e}") from e
+        AUDIT.record("target", url, f"HTTP {r.status_code}", f"redirected to {r.url}" if r.url != url else "")
         if not in_scope(r.url, self.scope_domain):
+            AUDIT.record("blocked", r.url, "redirect out of scope", f"from {url}")
             raise OutOfScopeError(f"Redirected out of scope: {url} -> {r.url}")
         size = int(r.headers.get("Content-Length") or 0)
         if size > MAX_BYTES:

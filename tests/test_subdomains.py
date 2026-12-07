@@ -16,6 +16,8 @@ def test_classify_tags_and_ordering():
 
 def test_fetch_ct_names_filters_and_dedupes(monkeypatch):
     class R:
+        status_code = 200
+
         def raise_for_status(self):
             pass
 
@@ -59,3 +61,22 @@ def test_enumerate_marks_live_stale_and_private(monkeypatch):
     titles = {f["title"]: f for f in baseline_findings({"subdomains": r})}
     assert "dev.x.edu" not in titles["Sensitive hostnames listed in Certificate Transparency logs"]["evidence"]
     assert "sso.x.edu -> 10.1.2.3" in titles["Public DNS reveals internal IP addresses"]["evidence"]
+
+
+def test_audit_log_records_requests_and_blocks(monkeypatch):
+    from osint.audit import AUDIT, describe
+    from osint.tools import crawler
+
+    AUDIT.reset()
+    f = crawler.ScopedFetcher("x.edu")
+    try:
+        f.get("https://evil.com/")
+    except crawler.OutOfScopeError:
+        pass
+    AUDIT.record("target", "https://www.x.edu/a", "HTTP 200")
+    AUDIT.record("target", "https://www.x.edu/b", "cache")
+    AUDIT.record("third-party", "x.edu MX", "HTTP 200", service="DNS")
+    s = AUDIT.summary("x.edu")
+    assert s == {"target_requests": 1, "from_cache": 1, "blocked": 1, "third_party": 1, "out_of_scope_sent": 0}
+    assert AUDIT.entries()[0]["outcome"] == "out of scope"
+    assert "0 out-of-scope requests sent" in describe(s)

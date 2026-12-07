@@ -46,6 +46,10 @@ def _finished_run(tmp_path):
             {"title": "Predictable email address format", "severity": "medium", "category": "people exposure",
              "evidence": "flast", "recommendation": "MFA", "source": "automated check"}]},
     }
+    state["audit"] = [{"time": "2026-12-07T10:00:00", "kind": "target", "service": "www.x.edu",
+                       "url": "https://www.x.edu/it", "outcome": "HTTP 200", "detail": ""}]
+    state["audit_summary"] = {"target_requests": 1, "from_cache": 0, "blocked": 0, "third_party": 0,
+                              "out_of_scope_sent": 0}
     state["report_path"] = str(write_report(state, tmp_path / "r.xlsx"))
     return state
 

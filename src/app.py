@@ -14,6 +14,7 @@ from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.llm import RESERVE_MODELS
 from osint.export import list_runs, load_run, person_exposure, write_report
+from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
@@ -256,6 +257,13 @@ with report_tab:
                          if "subdomains" not in result or result.get("subdomains") == {} else "No certificates found.")
         with tabs[5]:
             st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
+            if result.get("audit"):
+                st.subheader("Request audit")
+                st.caption(describe_audit(result.get("audit_summary") or {}) if result.get("audit_summary") else "")
+                kinds = st.multiselect("Show", ["target", "blocked", "third-party"],
+                                       ["target", "blocked", "third-party"])
+                st.dataframe(pd.DataFrame([a for a in result["audit"] if a["kind"] in kinds]),
+                             use_container_width=True, hide_index=True)
         with tabs[6]:
             for e in result.get("errors", []) or ["None"]:
                 st.write("• " + e)

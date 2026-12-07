@@ -87,6 +87,7 @@ from .tools.crawler import (
 from .tools import crawler as crawler_mod
 from .tools.dns_recon import DNSLookupError, email_security
 from .guard import UNTRUSTED_NOTE, fence, scan
+from . import heuristic
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
 from .tools import identities, wayback
@@ -611,7 +612,12 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
         else:
             _merge_extraction(result, part)
     if result is None:
-        return None, "", errors
+        # every model failed (typically free-tier quotas): read the page's own cards instead of losing it
+        fallback = heuristic.page_extraction(page.html)
+        if fallback is None:
+            return None, "", errors
+        return fallback, f"{page.url}: LLM unavailable, {len(fallback.employees)} people read from the page's " \
+                         f"name cards (no LLM)", errors
     # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
     # with the names the page itself uses as card headings and retry once if most were dropped.
     note = ""
@@ -642,6 +648,7 @@ def extract_people(state: ReconState) -> dict:
     injections: list[dict] = []
     recall_retries: list[str] = []
     split_pages: list[str] = []
+    card_fallbacks: list[str] = []
     seen: set[str] = set()
     urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
     used = None
@@ -683,7 +690,9 @@ def extract_people(state: ReconState) -> dict:
     for page, future, slot in jobs:  # results in crawl order, so runs stay reproducible
         result, note, errs = future.result()
         errors += errs
-        if note:
+        if note.endswith("(no LLM)"):
+            card_fallbacks.append(note)
+        elif note:
             recall_retries.append(note)
         if result is None:
             slot["status"] = "llm error"
@@ -738,6 +747,8 @@ def extract_people(state: ReconState) -> dict:
         log.append("Recall check re-asked the LLM on " + "; ".join(recall_retries))
     if split_pages:
         log.append("Long pages read in parts: " + "; ".join(split_pages))
+    if card_fallbacks:
+        log.append("No-LLM fallback: " + "; ".join(card_fallbacks))
     if injections:
         log.append(f"Prompt-injection guard: {len(injections)} instruction-like passage(s) found on target pages "
                    "(fenced as data; reported as a finding).")

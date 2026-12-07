@@ -2,6 +2,7 @@
 
     python src/eval_extraction.py                                   # fallback + reserve models
     python src/eval_extraction.py --models openai/gpt-oss-120b openai/gpt-oss-20b
+    python src/eval_extraction.py --models heuristic                # the no-LLM fallback, free
 
 Uses the hand-checked gold set in eval/bradley_extraction.json and only pages already in the HTTP
 cache, so nothing is sent to the target. Each model gets the exact production prompt (focused page
@@ -101,8 +102,25 @@ def with_recall_retry(people: list[dict], prompt: str, html: str, model: str) ->
 STAGES = ("raw", "checked", "pipeline")
 
 
+def evaluate_heuristic(pages: list[dict]) -> dict:
+    """The no-LLM fallback (osint/heuristic.py): raw cards and after the deterministic checks."""
+    from osint.heuristic import people_from_cards
+
+    rows: dict[str, list[dict]] = {k: [] for k in STAGES}
+    for pg in pages:
+        people = people_from_cards(pg.get("html", ""))
+        rows["raw"].append(score(people, pg["people"]))
+        checked = score(apply_checks(people, pg["text"]), pg["people"])
+        rows["checked"].append(checked)
+        rows["pipeline"].append(checked)
+    return {"model": "heuristic (no LLM)", "recall_retries": 0, **{k: summarize(v) for k, v in rows.items()}}
+
+
 def evaluate(model: str, pages: list[dict], org: str = "Bradley University") -> dict:
-    """Scores per stage: raw LLM output, + deterministic checks, + recall retry (= production)."""
+    """Scores per stage: raw LLM output, + deterministic checks, + recall retry (= production).
+    `model` = "heuristic" scores the no-LLM fallback instead."""
+    if model == "heuristic":
+        return evaluate_heuristic(pages)
     rows: dict[str, list[dict]] = {k: [] for k in STAGES}
     retries = 0
     for pg in pages:

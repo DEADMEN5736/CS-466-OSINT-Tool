@@ -31,7 +31,13 @@ LEVELS = [
     (7, r"\bassistant\b|\bassociate\b|\baide\b|\bstaff\b"),
 ]
 _STOP = {"of", "the", "and", "for", "to", "a", "in", "contact", "senior", "vice", "president", "director",
-         "executive", "associate", "assistant", "interim", "dr", "office", "university", "chief", "officer"}
+         "executive", "associate", "assistant", "interim", "dr", "office", "university", "chief", "officer",
+         # words every unit shares: 'staff' tied the Education Department to the CIO's 'IT Staff', 'center'
+         # tied a STEM center to the Center for Cybersecurity's CISO
+         "department", "division", "faculty", "staff", "team", "center", "centre", "service", "program",
+         "institute", "experience", "leadership", "member", "board", "council", "professor", "chair",
+         "coordinator", "manager", "specialist", "head", "field", "general", "public", "affair", "operation",
+         "initiative", "project", "strategic", "relation", "co", "deputy", "senior", "lead"}
 
 
 def seniority(title: str | None) -> int:

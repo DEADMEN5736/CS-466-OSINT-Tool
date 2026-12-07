@@ -35,3 +35,19 @@ def test_reporting_lines():
     assert sorted(reports["Pat Prez"]) == ["Ann Lee", "Vic Adv"]
     dot = to_dot(list(chart.values()))
     assert dot.startswith("digraph") and '"Ann Lee" -> "Bo Ng";' in dot
+
+
+def test_generic_unit_words_do_not_link_unrelated_executives():
+    from osint.orgchart import infer_org_chart
+
+    people = [
+        {"name": "Pat Prez", "title": "University President", "department": "Office of the President"},
+        {"name": "Cy Io", "title": "Chief Information Officer", "department": "Division of Information Technology Staff"},
+        {"name": "Ann Chair", "title": "Department Chair", "department": "Education Department Faculty & Staff"},
+        {"name": "Ken Jung", "title": "Co-Director, Center for STEM Education", "department": "Center for STEM Education"},
+        {"name": "Tay Long", "title": "Systems Engineer", "department": "Division of Information Technology Staff"},
+    ]
+    boss = {r["name"]: r["manager"] for r in infer_org_chart(people)}
+    assert boss["Ann Chair"] == "Pat Prez"   # not the CIO just because both units say 'Staff'
+    assert boss["Ken Jung"] == "Pat Prez"    # 'Center' alone is no reason to report to anyone
+    assert boss["Tay Long"] == "Cy Io"       # same unit

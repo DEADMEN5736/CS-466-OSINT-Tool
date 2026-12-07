@@ -30,12 +30,14 @@ resolve_target ──(no website found)─────────────�
      extract_people          analyze_documents        │   (parallel branches)
             │                         │               │
      enrich_profiles (no LLM)         │               │
+            │                         │               │
+     identity_lookup (ORCID, Gravatar)│               │
             └────────────┬────────────┘               │
                      summarize ◄──────────────────────┘
                          │
                     build_index ──► Chroma vector store (RAG)
                          │
-                       export ──► Excel (.xlsx)
+                       export ──► Excel (.xlsx, full + redacted), Word executive report, JSON replay
 
 Q&A agent (create_agent + tools + memory)
    question ─► model ⇄ [search_documents (Chroma + BM25) | find_people (extracted tables)] ─► cited answer
@@ -52,6 +54,7 @@ Q&A agent (create_agent + tools + memory)
 | `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs. **Listing pages** (staff, team, directory) are preferred over one-page-per-person profile folders, which enrichment covers without LLM calls | – |
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output). Photos, social links and profile links are then matched to each person from the page's HTML (`media.py`) | ✅ |
 | `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
+| `identity_lookup` | **Tool 8:** ORCID iDs (one affiliation query, exact-name matches) and Gravatar avatars / verified professional accounts (by hashed work email) for staff already found. Third-party only, audited | – |
 | `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
 | `summarize` | Infers the email format and **likely emails** for people without one, runs **automated findings checks**, then the **LLM writes `ReconSummary`** with additional grounded findings | ✅ |
 | `build_index` | **RAG:** chunks every page and document, prefixes each chunk with its source (contextual headers), embeds them locally (sentence-transformers, cached in SQLite) and stores them in **Chroma**; questions use hybrid BM25 + vector search | – |

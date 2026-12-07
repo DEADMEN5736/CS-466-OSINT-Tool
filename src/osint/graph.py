@@ -29,6 +29,7 @@ import operator
 import re
 import threading
 import time
+from urllib.parse import urlparse
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -71,6 +72,7 @@ from .tools.crawler import (
     registered_domain,
     score_url,
 )
+from .tools import crawler as crawler_mod
 from .tools.dns_recon import DNSLookupError, email_security
 from .guard import UNTRUSTED_NOTE, fence, scan
 from .tools.subdomains import SubdomainError, enumerate_subdomains
@@ -141,6 +143,14 @@ def _similar(a: str, b: str) -> float:
 
 # --------------------------------------------------------------------------- nodes
 
+def _unsafe_target(website: str | None) -> str | None:
+    """Reason a proposed target website must not be crawled (SSRF guard), or None if it is fine."""
+    if not website or not crawler_mod.SSRF_GUARD:
+        return None
+    ok, why = crawler_mod.host_is_public(urlparse(website).hostname or "")
+    return None if ok else f"Target website refused (not a public internet host): {why}"
+
+
 def validate_input(state: ReconState) -> dict:
     """Guardrail node: reject empty/garbage input and require an explicit authorization ack."""
     address = (state.get("address") or "").strip()
@@ -192,6 +202,9 @@ def geocode(state: ReconState) -> dict:
             chosen = scored[0]
     elif with_site and (with_site[0].distance_m or 0) <= 50:
         chosen = with_site[0]
+    if chosen and (why := _unsafe_target(chosen.website)):
+        update["log"].append(f"Map website {chosen.website} rejected: {why}; falling back to search.")
+        chosen = None
     if chosen:
         update["target"] = TargetCompany(name=chosen.name, website=chosen.website, confidence="high",
                                          reasoning="Matched directly from OpenStreetMap data at this address.").model_dump()
@@ -230,6 +243,10 @@ def resolve_target(state: ReconState) -> dict:
         target: TargetCompany = invoke_structured(TargetCompany, prompt)
     except Exception as e:
         return {"errors": errors + [f"LLM failed while resolving target: {e}"], "log": ["LLM target resolution failed."]}
+    unsafe = _unsafe_target(target.website)
+    if unsafe:  # e.g. search results / page text steering the LLM towards an internal address
+        return {"target": {**target.model_dump(), "website": None}, "errors": errors + [unsafe],
+                "log": [f"LLM proposed {target.website}, rejected: {unsafe}"]}
     return {"target": target.model_dump(), "errors": errors,
             "log": [f"LLM resolved target: {target.name} -> {target.website} ({target.confidence}): {target.reasoning}"]}
 

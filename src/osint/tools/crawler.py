@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 import urllib.robotparser
 from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import urldefrag, urljoin, urlparse
 
 import requests
@@ -27,6 +28,7 @@ from bs4 import BeautifulSoup
 from ..config import SETTINGS
 
 MAX_BYTES = 15 * 1024 * 1024  # 15 MB (handbooks can be large PDFs)
+SSRF_GUARD = os.getenv("OSINT_SSRF_GUARD", "1") != "0"  # only fetch hosts that resolve to public IPs
 
 # Second-level public suffixes we handle explicitly (a full Public Suffix List is overkill here).
 _TWO_LEVEL_SUFFIXES = {"co.uk", "ac.uk", "gov.uk", "org.uk", "com.au", "edu.au", "co.jp", "com.br", "co.in"}
@@ -121,6 +123,38 @@ def registered_domain(url_or_host: str) -> str:
     return ".".join(parts[-2:])
 
 
+_INTERNAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet", ".localdomain")
+
+
+@lru_cache(maxsize=512)
+def host_is_public(host: str) -> tuple[bool, str]:
+    """(ok, reason): the host is a DNS name that resolves only to globally routable addresses.
+
+    Guards against SSRF: a target website taken from map data or an LLM ('http://127.0.0.1',
+    'http://intranet/') or an in-scope subdomain that resolves to a private IP would otherwise be
+    fetched from inside the analyst's own network.
+    """
+    import ipaddress
+    import socket
+
+    host = (host or "").lower().strip(".")
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return False, f"{host} is an IP address, not a public domain name"
+    except ValueError:
+        pass
+    if "." not in host or host == "localhost" or host.endswith(_INTERNAL_SUFFIXES):
+        return False, f"{host} is not a public domain name"
+    try:
+        addrs = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except (socket.gaierror, UnicodeError, OSError) as e:
+        return False, f"{host} does not resolve ({e})"
+    private = sorted(a for a in addrs if not ipaddress.ip_address(a.split("%")[0]).is_global)
+    if private:
+        return False, f"{host} resolves to non-public address(es) {', '.join(private)}"
+    return True, ""
+
+
 def in_scope(url: str, scope_domain: str) -> bool:
     try:
         p = urlparse(url)
@@ -209,6 +243,10 @@ class ScopedFetcher:
     def get(self, url: str, timeout: float | None = None) -> requests.Response:
         if not in_scope(url, self.scope_domain):
             raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
+        if SSRF_GUARD:
+            ok, why = host_is_public(urlparse(url).hostname or "")
+            if not ok:
+                raise OutOfScopeError(f"Blocked non-public host: {why}")
         if not self.robots_allows(url):
             p = urlparse(url)
             note = self.robots_notes.get(f"{p.scheme}://{p.netloc}")

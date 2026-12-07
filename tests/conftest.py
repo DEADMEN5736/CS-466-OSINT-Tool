@@ -2,3 +2,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_dns_in_tests(monkeypatch):
+    """Tests use fake hosts (x.edu); the SSRF guard's DNS check is tested explicitly in test_ssrf."""
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler, "SSRF_GUARD", False)

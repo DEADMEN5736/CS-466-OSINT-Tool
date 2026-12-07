@@ -187,3 +187,7 @@ def test_center_room_numbers_are_locations_not_titles():
     assert p["title"] == "Audio Visual Technician"
     assert p["location"] == "Business and Engineering Convergence Center 4278"
     assert not heuristic.LOCATION.search("Director, Center for Cybersecurity")
+
+
+def test_accented_names_are_names():
+    assert heuristic.is_name("Juan Ríos Vega") and heuristic.is_name("Renée Öztürk")

@@ -21,6 +21,7 @@ and attribution check still run on the result.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from bs4 import BeautifulSoup
 
@@ -69,8 +70,12 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
+def _ascii(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+
+
 def is_name(text: str) -> bool:
-    if len(text) > 60 or not _NAME_HEADING.fullmatch(text):
+    if len(text) > 60 or not _NAME_HEADING.fullmatch(_ascii(text)):  # "Juan Ríos Vega" is a name too
         return False
     words = {w.strip(".,").lower() for w in text.split()}
     return not (words & _NOT_NAME or has_role_word(text))

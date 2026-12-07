@@ -726,6 +726,7 @@ def extract_people(state: ReconState) -> dict:
             if s["url"] not in {o["url"] for o in org_socials}:
                 org_socials.append({**s, "source_url": page.url})
         page_names = [e.name for e in result.employees]  # students too: they still own their contacts
+        sections: dict[str, str | None] | None = None  # card reader's section heading per person, if needed
         for emp in result.employees:
             if emp.affiliation == "student" or analysis.is_student(emp.title, emp.department):
                 students += 1  # not employees of the client, so out of scope: never stored
@@ -736,7 +737,14 @@ def extract_people(state: ReconState) -> dict:
             misattributed += int(bool(email and not owned_email)) + int(bool(phone and not owned_phone))
             email, phone = owned_email, owned_phone
             m = media.get(emp.name, {})
-            rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url,
+            dept = emp.department
+            # a model sometimes copies the title into department, or leaves it out: use the page's own heading
+            if not dept or (emp.title and dept.strip().casefold() == emp.title.strip().casefold()):
+                if sections is None:
+                    sections = _card_sections(page.html)
+                dept = sections.get(analysis.person_key(emp.name))
+            rec = EmployeeRecord(**{**emp.model_dump(), "department": dept, "email": email, "phone": phone,
+                                    "source_url": page.url,
                                     "photo_url": m.get("photo_url"), "social_links": m.get("social_links", []),
                                     "profile_url": m.get("profile_url")})
             key = analysis.person_key(rec.name)  # 'Dr. Jane Q. Doe' and 'Jane Doe' are one person
@@ -782,6 +790,14 @@ def _profile_priority(e: dict) -> tuple:
     missing = 2 * (not e.get("email")) + (not e.get("phone")) + (not e.get("photo_url")) + (not e.get("title"))
     return (e.get("affiliation", "employee") != "employee",
             analysis.target_category(e.get("title"), e.get("department")) is None, -missing)
+
+
+def _card_sections(html: str) -> dict[str, str | None]:
+    """person_key -> the section heading above that person's card on the page."""
+    try:
+        return {analysis.person_key(p["name"]): p["department"] for p in heuristic.people_from_cards(html)}
+    except Exception:
+        return {}
 
 
 def enrich_profiles(state: ReconState) -> dict:

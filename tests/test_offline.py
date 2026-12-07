@@ -1007,3 +1007,29 @@ def test_unreachable_host_is_not_retried(tmp_path, monkeypatch):
     assert not f.robots_allows("https://www.x.edu/staff")  # RFC 9309: unreachable -> stay out
     assert len(tries) == 1
     assert timeouts[0][0] <= crawler.CONNECT_TIMEOUT  # (connect, read) split
+
+
+def test_department_copied_from_title_is_replaced_by_page_heading(monkeypatch):
+    from osint import graph
+    from osint.models import Employee, PageExtraction
+    from osint.tools.crawler import FetchedPage
+
+    html = ("<h1>Education Department Faculty &amp; Staff</h1><h3>Colleen Slane</h3><p>Assessment Coordinator</p>"
+            "<h3>Juan Ríos Vega</h3><p>Associate Professor</p>")
+
+    def fake_llm(schema, prompt):  # the model put each title in the department field too
+        return PageExtraction(employees=[
+            Employee(name="Colleen Slane", title="Assessment Coordinator", department="Assessment Coordinator"),
+            Employee(name="Juan Ríos Vega", title="Associate Professor", department=None)])
+
+    class F:
+        def fetch_page(self, url):
+            return FetchedPage(url=url, content_type="html", links=[], html=html,
+                               text="Colleen Slane Assessment Coordinator Juan Ríos Vega Associate Professor")
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: F())
+    monkeypatch.setattr(graph, "invoke_structured", fake_llm)
+    out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu", "people_urls": ["https://x.edu/ed"]})
+    depts = {e["name"]: e["department"] for e in out["employees"]}
+    assert depts == {"Colleen Slane": "Education Department Faculty & Staff",
+                     "Juan Ríos Vega": "Education Department Faculty & Staff"}

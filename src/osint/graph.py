@@ -623,7 +623,8 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
         if fallback is None:
             return None, "", errors
         why = "no-LLM mode" if llm_mod.NO_LLM else "LLM unavailable"
-        return fallback, f"{page.url}: {why}, {len(fallback.employees)} people read from the page's " \
+        n = len(fallback.employees)
+        return fallback, f"{page.url}: {why}, {n} {'person' if n == 1 else 'people'} read from the page's " \
                          f"name cards (no LLM)", errors
     # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
     # with the names the page itself uses as card headings and retry once if most were dropped.

@@ -1056,3 +1056,17 @@ def test_role_mailbox_on_two_pages_is_listed_once(monkeypatch):
     out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu",
                                 "people_urls": ["https://x.edu/a", "https://x.edu/b"]})
     assert [r["email"] for r in out["role_contacts"]] == ["president@x.edu"]
+
+
+def test_superseded_document_versions_are_a_finding():
+    from osint.analysis import superseded_documents
+
+    docs = [{"title": "Faculty Handbook", "url": "https://x.edu/20050308_Faculty_Handbook.pdf", "sensitivity": "medium",
+             "metadata": {"created": "2005-03-08"}},
+            {"title": "Faculty Handbook", "url": "https://x.edu/Faculty_Handbook.pdf", "sensitivity": "high",
+             "metadata": {"created": "2026-07-30"}},
+            {"title": "IT Policy 501", "url": "https://x.edu/p501"}, {"title": "IT Policy 507", "url": "https://x.edu/p507"}]
+    found = superseded_documents(docs)
+    assert len(found) == 1 and found[0]["title"] == "2 versions of 'Faculty Handbook' are public"
+    assert found[0]["severity"] == "medium"                     # the old copy is itself sensitive
+    assert found[0]["evidence"].startswith("2005: ")            # oldest first

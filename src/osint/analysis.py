@@ -555,4 +555,53 @@ def baseline_findings(state: dict) -> list[dict]:
                 "recommendation": "Move internal procedures behind authentication (SSO intranet) and remove "
                                   "outdated copies.",
             })
+    out += superseded_documents(state.get("documents", []))
+    return out
+
+
+def _doc_key(d: dict) -> str:
+    """Same document, any version: the title, or the file name without dates, versions and separators."""
+    from urllib.parse import unquote, urlparse
+
+    def strip_versions(text: str) -> str:  # dates and version markers go, other numbers (Policy 501) stay
+        text = re.sub(r"(?<!\d)(19|20)\d{2}([-_.]?\d{2}){0,2}(?!\d)|\bv\d+(\.\d+)*\b|\brev(ision)?[-_ ]?\d+",
+                      " ", text.lower())
+        return re.sub(r"[^a-z0-9]+", "", text)
+
+    name = unquote(urlparse(d.get("url") or "").path.rstrip("/").rsplit("/", 1)[-1])
+    name = re.sub(r"\.(pdf|docx?|xlsx?|pptx?)$", "", name, flags=re.I)
+    title = strip_versions(d.get("title") or "")
+    return title if len(re.sub(r"\d", "", title)) >= 6 else strip_versions(name)
+
+
+def _doc_date(d: dict) -> str:
+    created = (d.get("metadata") or {}).get("created") or ""
+    m = re.search(r"(19|20)\d{2}", created) or re.search(r"(19|20)\d{2}", d.get("url") or "")
+    return m.group(0) if m else "undated"
+
+
+def superseded_documents(documents: list[dict]) -> list[dict]:
+    """A finding per document published in several versions: the old ones still describe procedures,
+    which helps an attacker sound like an insider and leaves staff unsure which rules apply."""
+    groups: dict[str, list[dict]] = {}
+    for d in documents:
+        if d.get("doc_type") == "other":
+            continue
+        key = _doc_key(d)
+        if len(re.sub(r"\d", "", key)) >= 4:
+            groups.setdefault(key, []).append(d)
+    out = []
+    for docs in groups.values():
+        if len(docs) < 2:
+            continue
+        docs = sorted(docs, key=_doc_date)
+        sens = {d.get("sensitivity") for d in docs[:-1]}
+        out.append({
+            "title": f"{len(docs)} versions of '{docs[-1].get('title') or 'a document'}' are public",
+            "severity": "medium" if sens & {"high", "medium"} else "low",
+            "category": "document exposure", "source": "automated check",
+            "evidence": "; ".join(f"{_doc_date(d)}: {d['url']}" for d in docs),
+            "recommendation": "Remove or redirect superseded versions so only the current one is public; old "
+                              "copies let a caller quote procedures staff may still half-remember.",
+        })
     return out

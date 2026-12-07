@@ -465,7 +465,9 @@ class ReconQA:
                 hay = " ".join(str(p.get(k) or "") for k in ("name", "title", "department", "email", "affiliation")).lower()
                 hits = people_matches(words, hay, p.get("title") or "")
                 if hits:
-                    scored.append((hits, f"- {p['name']} | {p.get('title') or ''} | {p.get('department') or ''} | "
+                    # the client's own staff before outside advisors when they match equally well
+                    scored.append((hits + (0.5 if p.get("affiliation", "employee") == "employee" else 0),
+                                   f"- {p['name']} | {p.get('title') or ''} | {p.get('department') or ''} | "
                                          f"{p.get('email') or ''} | {p.get('phone') or ''} | {p.get('affiliation', 'employee')} | "
                                          f"{' '.join(p.get('social_links') or [])} "
                                          f"(source: {p['source_url']})"))

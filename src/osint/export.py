@@ -11,6 +11,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .audit import describe as describe_audit
+from .tools.crawler import scope_label
 from .orgchart import direct_reports
 from .attack import coverage, label as attack_label, map_finding
 from .analysis import exposure_score, high_value_targets, target_category
@@ -97,7 +98,7 @@ def write_report(state: dict, path: Path) -> Path:
         ("Target organization", target.get("name")),
         ("Official website", target.get("website")),
         ("Target confidence", f"{target.get('confidence', '')} - {target.get('reasoning', '')}"),
-        ("Scope", f"*.{state.get('scope_domain', '')}"),
+        ("Scope", scope_label(state.get("crawl_scope") or state.get("scope_domain", ""))),
         ("Pages visited", len(state.get("pages_visited", []))),
         ("Named individuals", len(employees)),
         ("  employees", sum(1 for e in employees if e.get("affiliation", "employee") == "employee")),

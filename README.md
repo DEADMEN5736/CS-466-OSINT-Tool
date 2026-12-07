@@ -170,6 +170,7 @@ python src/main.py --website bradley.edu --authorized
 - **Company only:** the organization is looked up on the map by name, then by web search.
 - **Address only:** the organization at (or within 50 m of) the address is used, otherwise web search and the LLM pick the most prominent one.
 - **Website:** `--website` (or the UI's *In-scope website* field) pins the target to the site named in the engagement letter. The tool then crawls exactly that site and never lets map data or the LLM choose it. A URL typed into the address or company field is treated as the website.
+- **Other domains the client owns:** `--extra-domain bradleybraves.com` (repeatable, or the UI's *Other domains* field, comma-separated, up to 5) adds sites such as an athletics, foundation or alumni domain to the crawl scope. Discovery reads each extra domain's homepage, and the scoped web search covers all of them; the fetcher, the JS renderer and the audit log enforce the combined scope (`*.bradley.edu, *.bradleybraves.com`). Only the operator can widen the scope: domains are never added from page links or search results. Shared platforms (`github.io`, `wordpress.com`, cloud hosting, big social sites) are refused, since a client's subdomain there would otherwise put every tenant in scope. DNS, subdomain and Web Archive checks stay on the primary domain.
 
 Reports are saved to `output/osint_<domain>_<timestamp>.xlsx`.
 

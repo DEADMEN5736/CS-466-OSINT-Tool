@@ -158,6 +158,15 @@ def host_is_public(host: str) -> tuple[bool, str]:
     return True, ""
 
 
+def scope_domains(scope: str) -> list[str]:
+    """A scope is one registered domain or several, comma-separated: 'bradley.edu,bradleybraves.com'."""
+    return [d.strip().lower().strip(".") for d in (scope or "").split(",") if d.strip()]
+
+
+def scope_label(scope: str) -> str:
+    return ", ".join(f"*.{d}" for d in scope_domains(scope))
+
+
 def in_scope(url: str, scope_domain: str) -> bool:
     try:
         p = urlparse(url)
@@ -170,7 +179,7 @@ def in_scope(url: str, scope_domain: str) -> bool:
     if "@" in p.netloc or "\\" in url.split("?", 1)[0].split("#", 1)[0] or any(c.isspace() for c in p.netloc):
         return False
     host = p.hostname.lower()
-    return host == scope_domain or host.endswith("." + scope_domain)
+    return any(host == d or host.endswith("." + d) for d in scope_domains(scope_domain))
 
 
 def normalize_url(url: str, base: str | None = None) -> str:
@@ -248,8 +257,8 @@ class ScopedFetcher:
     # -- fetching --
     def get(self, url: str, timeout: float | None = None) -> requests.Response:
         if not in_scope(url, self.scope_domain):
-            AUDIT.record("blocked", url, "out of scope", f"scope *.{self.scope_domain}")
-            raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
+            AUDIT.record("blocked", url, "out of scope", f"scope {scope_label(self.scope_domain)}")
+            raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: {scope_label(self.scope_domain)})")
         if SSRF_GUARD:
             ok, why = host_is_public(urlparse(url).hostname or "")
             if not ok:

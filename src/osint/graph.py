@@ -78,7 +78,10 @@ from .tools.crawler import (
     people_page_score,
     pick_diverse,
     profile_folders,
+    _INTERNAL_SUFFIXES,
     registered_domain,
+    scope_domains,
+    scope_label,
     score_url,
 )
 from .tools import crawler as crawler_mod
@@ -103,7 +106,9 @@ class ReconState(TypedDict, total=False):
     location: dict
     candidates: list[dict]
     target: dict
-    scope_domain: str
+    scope_domain: str  # the primary registered domain (names files, DNS checks, archive lookups)
+    extra_domains: list[str]  # other domains the client owns, from the operator (in scope for the crawl)
+    crawl_scope: str  # every in-scope domain, comma-separated (what the fetcher enforces)
     email_security: dict
     subdomains: dict
     # discovery
@@ -205,6 +210,8 @@ def validate_input(state: ReconState) -> dict:
         host = urlparse(website).hostname or ""
         if "." not in host or len(website) > 200 or any(ch in website for ch in " @\\"):
             problems.append(f"Website {website!r} is not a valid site URL (e.g. https://www.example.com).")
+    extras, extra_problems = parse_extra_domains(state.get("extra_domains"))
+    problems += extra_problems
     try:
         require_keys()
     except ConfigError as e:
@@ -214,9 +221,51 @@ def validate_input(state: ReconState) -> dict:
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "website": website, "status": "ok",
-            "max_pages": int(state.get("max_pages") or SETTINGS.max_pages),
+            "extra_domains": extras, "max_pages": int(state.get("max_pages") or SETTINGS.max_pages),
             "log": notes + ["Input accepted: " + ", ".join(
-                f"{k}={v!r}" for k, v in (("address", address), ("company", company), ("website", website)) if v)]}
+                f"{k}={v!r}" for k, v in (("address", address), ("company", company), ("website", website),
+                                          ("extra domains", ", ".join(extras))) if v)]}
+
+
+MAX_EXTRA_DOMAINS = 5
+# Shared hosting, cloud and big-platform domains: a client's subdomain there does not make the whole
+# platform theirs, and registered_domain() would widen the scope to every tenant.
+SHARED_PLATFORMS = frozenset({
+    "github.io", "gitlab.io", "wordpress.com", "blogspot.com", "wixsite.com", "squarespace.com", "weebly.com",
+    "netlify.app", "vercel.app", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com",
+    "web.app", "firebaseapp.com", "pages.dev", "sharepoint.com", "google.com", "microsoft.com", "gmail.com",
+    "outlook.com", "facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "youtube.com",
+    "tiktok.com", "medium.com", "substack.com", "notion.site", "carrd.co", "godaddysites.com",
+})
+_DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+
+
+def parse_extra_domains(value) -> tuple[list[str], list[str]]:
+    """Operator-supplied extra domains (list or comma/space separated) -> (registered domains, problems).
+
+    Only the operator can widen the scope: domains are never added from page content or search results.
+    """
+    if not value:
+        return [], []
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[,\s]+", str(value))
+    out, problems = [], []
+    for raw in (str(i).strip() for i in items):
+        if not raw:
+            continue
+        host = (urlparse(raw).hostname if "://" in raw else raw.split("/")[0]) or ""
+        host = host.lower().strip(".")
+        if not _DOMAIN_RE.match(host) or host.endswith(_INTERNAL_SUFFIXES):
+            problems.append(f"Extra domain {raw!r} is not a valid public domain name.")
+            continue
+        domain = registered_domain(host)
+        if domain in SHARED_PLATFORMS:  # 'team.github.io' would put every GitHub Pages site in scope
+            problems.append(f"Extra domain {raw!r} is a shared platform ({domain}); it cannot be put in scope.")
+            continue
+        if domain not in out:
+            out.append(domain)
+    if len(out) > MAX_EXTRA_DOMAINS:
+        problems.append(f"At most {MAX_EXTRA_DOMAINS} extra domains per run.")
+    return out, problems
 
 
 def _looks_like_website(value: str) -> bool:
@@ -399,16 +448,18 @@ def discover(state: ReconState) -> dict:
     """Build a prioritized list of in-scope pages: homepage links + sitemaps + scoped web search."""
     target = state["target"]
     root = target["website"].rstrip("/") + "/"
-    scope = registered_domain(root)
+    primary = registered_domain(root)
+    extras = [d for d in state.get("extra_domains") or [] if d != primary]
+    scope = ",".join([primary] + extras)  # crawl scope: the primary domain plus operator-listed ones
     fetcher = _fetcher(scope)
-    errors, log = [], [f"Scope locked to *.{scope} (robots.txt honored, {SETTINGS.request_delay}s between requests)."]
+    errors, log = [], [f"Scope locked to {scope_label(scope)} (robots.txt honored, {SETTINGS.request_delay}s between requests)."]
     found: dict[str, int] = {}  # url -> bonus
 
     def add(url: str, bonus: int = 0):
         if in_scope(url, scope) and is_crawlable(url):
             found[url] = max(found.get(url, 0), bonus)
 
-    # 1. homepage links
+    # 1. homepage links (primary site, then each extra domain's www. or bare homepage)
     try:
         home = fetcher.fetch_page(root)
         for link in home.links:
@@ -416,6 +467,18 @@ def discover(state: ReconState) -> dict:
         log.append(f"Homepage: {len(home.links)} links.")
     except (FetchError, OutOfScopeError) as e:
         errors.append(str(e))
+    for d in extras:
+        for candidate in (f"https://www.{d}/", f"https://{d}/"):
+            try:
+                home = fetcher.fetch_page(candidate)
+            except (FetchError, OutOfScopeError) as e:
+                errors.append(str(e))
+                continue
+            add(home.url)
+            for link in home.links:
+                add(link)
+            log.append(f"Extra domain {d}: {len(home.links)} homepage links.")
+            break
 
     # 2. sitemaps (pick the most relevant child sitemaps from an index)
     try:
@@ -450,7 +513,7 @@ def discover(state: ReconState) -> dict:
     search_hits = {"people": set(), "doc": set()}
     for q, kind in searches:
         try:
-            for r in web_search(q, max_results=5, include_domains=[scope]):
+            for r in web_search(q, max_results=5, include_domains=scope_domains(scope)):
                 if in_scope(r["url"], scope) and is_crawlable(r["url"]):
                     search_hits[kind].add(r["url"])
         except SearchError as e:
@@ -475,7 +538,7 @@ def discover(state: ReconState) -> dict:
     people_urls, people_backup = people_ranked[:people_budget], people_ranked[people_budget:people_budget * 2]
     log.append(f"Selected {len(people_urls)} people pages and {len(doc_urls)} document pages "
                f"from {len(found) + sum(len(v) for v in search_hits.values())} candidate URLs.")
-    return {"scope_domain": scope, "people_urls": people_urls, "doc_urls": doc_urls,
+    return {"scope_domain": primary, "crawl_scope": scope, "people_urls": people_urls, "doc_urls": doc_urls,
             "people_backup": people_backup, "doc_backup": doc_backup, "errors": errors, "log": log}
 
 
@@ -550,7 +613,7 @@ def _extract_page(org: str, page, text: str) -> tuple[PageExtraction | None, str
 
 
 def extract_people(state: ReconState) -> dict:
-    org, scope = state["target"]["name"], state["scope_domain"]
+    org, scope = state["target"]["name"], state.get("crawl_scope") or state["scope_domain"]
     fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = misattributed = students = 0
@@ -657,7 +720,7 @@ def extract_people(state: ReconState) -> dict:
 
 def enrich_profiles(state: ReconState) -> dict:
     """Follow each person's in-scope profile link and fill missing email/phone/photo (no LLM)."""
-    scope = state["scope_domain"]
+    scope = state.get("crawl_scope") or state["scope_domain"]
     fetcher = _fetcher(scope)
     visited_urls = {p["url"].rstrip("/") for p in state.get("pages_visited", [])}
     todo = [e for e in state.get("employees", [])
@@ -713,7 +776,7 @@ Source: {url}
 
 
 def analyze_documents(state: ReconState) -> dict:
-    org, scope = state["target"]["name"], state["scope_domain"]
+    org, scope = state["target"]["name"], state.get("crawl_scope") or state["scope_domain"]
     fetcher = _fetcher(scope)
     docs, visited, errors, corpus, injections = [], [], [], [], []
     seen: set[str] = set()
@@ -906,7 +969,7 @@ def export(state: ReconState) -> dict:
     name = (state.get("scope_domain") or "target").replace(".", "_")
     path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
     changes, change_log = {}, []
-    audit_summary = AUDIT.summary(state.get("scope_domain"))
+    audit_summary = AUDIT.summary(state.get("crawl_scope") or state.get("scope_domain"))
     try:  # compare with the previous saved run of the same domain
         prev = previous_run(SETTINGS.output_dir, state.get("scope_domain", ""))
         if prev:
@@ -1033,8 +1096,10 @@ def get_graph():
 
 
 def initial_state(address: str | None = None, company_name: str | None = None, authorized: bool = False,
-                  max_pages: int | None = None, website: str | None = None) -> ReconState:
+                  max_pages: int | None = None, website: str | None = None,
+                  extra_domains: list[str] | str | None = None) -> ReconState:
     return ReconState(address=address, company_name=company_name, website=website, authorized=authorized,
+                      extra_domains=extra_domains or [],
                       max_pages=max_pages or SETTINGS.max_pages,
                       employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[],
                       injection_hits=[], timings=[])

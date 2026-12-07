@@ -51,8 +51,9 @@ class AuditLog:
 
 
 def _in(url: str, scope: str) -> bool:
+    """`scope` may list several domains, comma-separated."""
     host = (urlparse(url).hostname or "").lower()
-    return host == scope or host.endswith("." + scope)
+    return any(host == d or host.endswith("." + d) for d in (x.strip().lower() for x in scope.split(",")) if d)
 
 
 def describe(s: dict) -> str:

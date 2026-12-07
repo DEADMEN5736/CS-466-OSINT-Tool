@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 from .analysis import exposure_score, high_value_targets
 from .attack import coverage
 from .audit import describe as describe_audit
+from .tools.crawler import scope_label
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 SEV_COLOR = {"critical": "7B0000", "high": "C00000", "medium": "ED7D31", "low": "BF9000", "info": "7F7F7F"}
@@ -114,7 +115,7 @@ def build_body(state: dict) -> str:
     parts = [
         _p(f"OSINT Exposure Assessment: {t.get('name', 'Target')}", "Title"),
         _p(runs=[_run("Website: ", bold=True), _run(t.get("website", "")), _run("    Scope: ", bold=True),
-                 _run(f"*.{state.get('scope_domain', '')}"), _run("    Date: ", bold=True),
+                 _run(scope_label(state.get("crawl_scope") or state.get("scope_domain", ""))), _run("    Date: ", bold=True),
                  _run(datetime.now().strftime("%Y-%m-%d"))]),
         _p("Prepared from passive, publicly available information under an authorized engagement. This document "
            "contains counts and roles only; individual contact details are in the restricted Excel workbook.",

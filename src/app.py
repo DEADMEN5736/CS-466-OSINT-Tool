@@ -14,6 +14,7 @@ from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.llm import RESERVE_MODELS, local_status
 from osint.tools.render import render_status
+from osint.tools.crawler import scope_label
 from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
@@ -55,6 +56,10 @@ with st.sidebar:
                             placeholder="https://www.example.com",
                             help="From the engagement letter. When set, the tool crawls exactly this site "
                                  "instead of guessing the target from map data and search.")
+    extra_domains = st.text_input("Other domains the client owns (optional)", key="extra_domains_input",
+                                  placeholder="example-athletics.com, example.org",
+                                  help="Comma-separated. Only list domains covered by the engagement: they are "
+                                       "crawled under the same rules as the main site. Up to 5.")
     max_pages = st.slider("Page budget", 4, 40, SETTINGS.max_pages,
                           help="Max pages fetched for extraction. Requests are rate-limited and honor robots.txt.")
     authorized = st.checkbox("I am authorized to assess this target")
@@ -113,7 +118,8 @@ def _use_website(url: str) -> None:
 
 # ----------------------------------------------------------------------------- run
 if run:
-    state = initial_state(address or None, company or None, authorized, max_pages, website or None)
+    state = initial_state(address or None, company or None, authorized, max_pages, website or None,
+                          extra_domains or None)
     final: dict = dict(state)
     with st.status("Running workflow…", expanded=True) as status:
         try:
@@ -166,7 +172,7 @@ with report_tab:
         c3.metric("Employees", sum(1 for e in emps if e.get("affiliation", "employee") == "employee"))
         c4.metric("With email", sum(1 for e in emps if e.get("email")))
         c5.metric("Documents", len(result.get("documents", [])))
-        st.markdown(f"**Website:** {t.get('website')} · **Scope:** `*.{result.get('scope_domain')}` · "
+        st.markdown(f"**Website:** {t.get('website')} · **Scope:** `{scope_label(result.get('crawl_scope') or result.get('scope_domain') or '')}` · "
                     f"**Email format:** {s.get('email_format') or 'not determined'}")
 
         if st.session_state.get("replayed"):

@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("address", nargs="?", default=None)
     ap.add_argument("--company")
     ap.add_argument("--website")
+    ap.add_argument("--extra-domain", action="append", default=[], dest="extra_domains",
+                    help="Another domain the client owns, also in scope (repeatable)")
     ap.add_argument("--max-pages", type=int, default=None)
     ap.add_argument("--authorized", action="store_true")
     ap.add_argument("--print-schedule", choices=["daily", "weekly", "monthly"],
@@ -63,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Set OSINT_ALERT_WEBHOOK in .env to get alerts in chat.")
         return 0
 
-    state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website)
+    state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website,
+                          args.extra_domains)
     final = get_graph().invoke(state, run_config(args.address, args.company))
     if final.get("status") == "failed" or not final.get("report_path"):
         print("Re-scan failed:", "; ".join(final.get("errors", [])[:5]))

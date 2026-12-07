@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("address", nargs="?", default=None, help="Street address of the target organization (optional)")
     ap.add_argument("--company", help="Company name (alone, or to pick the right tenant at an address)")
     ap.add_argument("--website", help="In-scope website from the engagement letter (skips guessing the target)")
+    ap.add_argument("--extra-domain", action="append", default=[], dest="extra_domains",
+                    help="Another domain the client owns, also in scope (repeatable)")
     ap.add_argument("--max-pages", type=int, default=None, help="Page budget for the crawl (default from config)")
     ap.add_argument("--authorized", action="store_true",
                     help="Confirm you are authorized to perform reconnaissance against this target")
@@ -31,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     if not (args.address or args.company or args.website):
         ap.error("give at least one of: an address, --company or --website")
 
-    state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website)
+    state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website,
+                          args.extra_domains)
     final: dict = dict(state)
     if tracing_enabled():
         print("[langsmith] tracing enabled - see https://smith.langchain.com", flush=True)

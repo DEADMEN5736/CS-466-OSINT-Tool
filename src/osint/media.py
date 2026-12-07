@@ -31,6 +31,8 @@ SOCIAL_PATTERNS = {
     "youtube": (None, r"youtube\.com/(@|c/|channel/|user/)[^/?#]+"),
     "tiktok": (r"tiktok\.com/@[^/?#]+", None),
 }
+# A link to a CV, photo or upload is not a profile page (e.g. /wp-content/uploads/cv-jane-doe.pdf).
+FILE_LINK_RE = re.compile(r"(/wp-content/|/uploads?/|\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|webp|svg|zip|mp4|mp3)$)", re.I)
 ICON_RE = re.compile(r"(icon|logo|sprite|badge|arrow|placeholder|spacer|seal|banner|\.svg$|\.gif$)", re.I)
 
 
@@ -151,7 +153,7 @@ def associate_media(html: str, base_url: str, names: list[str]) -> tuple[dict[st
         if not kind:
             host = (urlparse(url).hostname or "").lower()
             if not single and url.startswith("http") and (host == base_reg or host.endswith("." + base_reg)) \
-                    and url.rstrip("/") != base_url.rstrip("/"):
+                    and url.rstrip("/") != base_url.rstrip("/") and not FILE_LINK_RE.search(urlparse(url).path):
                 slug = _norm(urlparse(url).path)
                 text = a.get_text(" ")
                 for name, tk in people.items():

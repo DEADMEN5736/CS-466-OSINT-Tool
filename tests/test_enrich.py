@@ -111,3 +111,27 @@ def test_rank_drops_paraphrased_duplicates():
     other = {"title": "Help desk accepts password resets by phone", "severity": "high", "source": "LLM analysis"}
     out = _rank([para, other, auto])
     assert [f["title"] for f in out] == [other["title"], auto["title"]]
+
+
+def test_profile_priority_puts_high_value_staff_first():
+    from osint.graph import _profile_priority
+
+    people = [
+        {"name": "Advisor", "affiliation": "affiliate"},
+        {"name": "Prof", "title": "Professor of History", "email": None},
+        {"name": "IT Admin", "title": "Systems Administrator", "department": "Information Technology",
+         "email": "a@x.edu", "phone": "1", "photo_url": None},
+        {"name": "Payroll", "title": "Payroll Coordinator", "email": None},
+    ]
+    assert [p["name"] for p in sorted(people, key=_profile_priority)] == ["Payroll", "IT Admin", "Prof", "Advisor"]
+
+
+def test_file_links_are_not_profile_pages():
+    from osint.media import associate_media
+
+    html = """<main><div><h3>Jane Doe</h3><a href="/wp-content/uploads/jane-doe-cv.pdf">CV</a>
+              <a href="/people/jane-doe/">Jane Doe</a></div><div><h3>John Roe</h3>
+              <a href="/files/john-roe.pdf">John Roe</a></div></main>"""
+    media, _ = associate_media(html, "https://www.x.edu/staff/", ["Jane Doe", "John Roe"])
+    assert media["Jane Doe"]["profile_url"] == "https://www.x.edu/people/jane-doe/"
+    assert media["John Roe"]["profile_url"] is None

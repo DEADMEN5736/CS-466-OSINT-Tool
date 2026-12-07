@@ -221,7 +221,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents). Counts only pages that reach the LLM: dead links, non-HTML responses and redirect duplicates are replaced from ranked backup URLs |
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
-| `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
+| `OSINT_MAX_PROFILES` | `40` | Profile pages followed for enrichment: employees first, then high-value roles, then those missing the most (runs in parallel with document analysis, so it rarely adds wall-clock time) |
 | `OSINT_GEOCODE_CACHE_DAYS` | `7` | Geocoding/nearby-organization results cached on disk (Nominatim's policy asks clients to cache). Cuts the geocode step from ~32 s to under 1 s on repeat runs |
 | `OSINT_SITEMAP_TIMEOUT` | `120` | Read timeout for sitemaps, which are often generated on the fly (Bradley's takes ~43 s; cached for 24 h after) |
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |

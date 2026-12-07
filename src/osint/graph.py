@@ -718,6 +718,14 @@ def extract_people(state: ReconState) -> dict:
             "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}
 
 
+def _profile_priority(e: dict) -> tuple:
+    """Visit order for profile pages: employees, then high-value roles (IT, finance, HR, executives),
+    then the people missing the most (email counts double), so the page cap goes where it matters."""
+    missing = 2 * (not e.get("email")) + (not e.get("phone")) + (not e.get("photo_url"))
+    return (e.get("affiliation", "employee") != "employee",
+            analysis.target_category(e.get("title"), e.get("department")) is None, -missing)
+
+
 def enrich_profiles(state: ReconState) -> dict:
     """Follow each person's in-scope profile link and fill missing email/phone/photo (no LLM)."""
     scope = state.get("crawl_scope") or state["scope_domain"]
@@ -726,8 +734,7 @@ def enrich_profiles(state: ReconState) -> dict:
     todo = [e for e in state.get("employees", [])
             if e.get("profile_url") and e["profile_url"].rstrip("/") not in visited_urls
             and (not e.get("email") or not e.get("phone") or not e.get("photo_url"))]
-    # people with no email first, employees before affiliates
-    todo.sort(key=lambda e: (bool(e.get("email")), e.get("affiliation", "employee") != "employee"))
+    todo.sort(key=_profile_priority)
     todo = todo[: SETTINGS.max_profiles]
     updates, visited, errors, corpus = [], [], [], []
     gained = {"email": 0, "phone": 0, "photo_url": 0}

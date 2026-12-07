@@ -10,6 +10,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from .attack import coverage, label as attack_label, map_finding
 from .analysis import high_value_targets, target_category
 
 
@@ -114,6 +115,8 @@ def write_report(state: dict, path: Path) -> Path:
         ("Findings", ", ".join(f"{n} {sev}" for sev in ("critical", "high", "medium", "low", "info")
                                if (n := sum(1 for f in summary.get("findings", []) if f.get("severity") == sev)))
                      or "none"),
+        ("MITRE ATT&CK techniques", "\n".join(f"{t} ({n})" for t, n in coverage(summary.get("findings", [])))
+                                    or "none"),
         ("LLM usage", state.get("llm_usage", "")),
         ("Time per step", ", ".join(f"{t['node']} {t['seconds']:.1f}s" for t in
                                     sorted(state.get("timings") or [], key=lambda t: -t["seconds"])) or "n/a"),
@@ -126,10 +129,13 @@ def write_report(state: dict, path: Path) -> Path:
         for c in row:
             c.alignment = WRAP
 
-    _sheet(wb, "Findings", ["Severity", "Title", "Category", "Evidence", "Recommendation", "Source"],
+    _sheet(wb, "Findings", ["Severity", "Title", "Category", "Evidence", "Recommendation", "Source",
+                            "MITRE ATT&CK"],
            [[f.get("severity", "").upper(), f.get("title"), f.get("category"), f.get("evidence"),
-             f.get("recommendation"), f.get("source")] for f in summary.get("findings", [])],
-           [10, 45, 18, 70, 60, 16])
+             f.get("recommendation"), f.get("source"),
+             "\n".join(attack_label(t) for t in (f.get("attack") or map_finding(f)))]
+            for f in summary.get("findings", [])],
+           [10, 45, 18, 70, 60, 16, 48])
     sev_fill = {"CRITICAL": "7B0000", "HIGH": "C00000", "MEDIUM": "ED7D31", "LOW": "FFC000", "INFO": "A6A6A6"}
     for row in wb["Findings"].iter_rows(min_row=2, max_col=1):
         color = sev_fill.get(row[0].value)

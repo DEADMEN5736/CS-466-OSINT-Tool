@@ -14,6 +14,7 @@ from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.llm import RESERVE_MODELS
 from osint.export import list_runs, load_run, write_report
+from osint.attack import label as attack_label, map_finding
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
 
@@ -183,6 +184,10 @@ with report_tab:
                     st.markdown(f"**Category:** {f.get('category')} · **Source:** {f.get('source')}")
                     st.markdown(f"**Evidence:** {f.get('evidence')}")
                     st.markdown(f"**Recommendation:** {f.get('recommendation')}")
+                    if techniques := (f.get("attack") or map_finding(f)):  # older saved runs lack the field
+                        st.markdown("**MITRE ATT&CK:** " + ", ".join(
+                            f"[{attack_label(t)}](https://attack.mitre.org/techniques/{t.replace('.', '/')}/)"
+                            for t in techniques))
         with tabs[1]:
             df = pd.DataFrame(emps)
             if not df.empty:

@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from . import analysis
+from . import analysis, attack
 from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
 from .history import describe as describe_changes
@@ -775,7 +775,7 @@ def _rank(findings: list[dict]) -> list[dict]:
                   len(words & k) / min(len(words), len(k)) >= 0.6 for g in kept)
         if not dup:
             kept.append(f)
-    return sorted(kept, key=lambda f: SEVERITY_ORDER.get(f.get("severity"), 9))
+    return attack.annotate(sorted(kept, key=lambda f: SEVERITY_ORDER.get(f.get("severity"), 9)))
 
 
 def build_index(state: ReconState) -> dict:

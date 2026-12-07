@@ -154,6 +154,7 @@ class Usage:
             self.fallbacks = 0
             self.spillovers = 0
             self.failures = 0
+            self.cached = 0
 
     def add(self, **kw):
         with self.lock:
@@ -163,10 +164,49 @@ class Usage:
     def describe(self) -> str:
         return (f"LLM usage: {self.calls} calls, ~{self.tokens:,} tokens, {self.waited:.0f}s waiting for rate limits, "
                 f"{self.rate_limited} 429 retries, {self.spillovers} spillovers to the fallback model, "
-                f"{self.fallbacks} fallbacks, {self.failures} failures.")
+                f"{self.fallbacks} fallbacks, {self.failures} failures"
+                + (f", {self.cached} answers reused from the LLM cache" if self.cached else "") + ".")
 
 
 USAGE = Usage()
+
+# ----------------------------------------------------------------------------- response cache
+# A repeat run against the same target sends byte-identical prompts (page text comes from the
+# HTTP cache), so successful structured answers are reused instead of spending quota and
+# rate-limit waits again. Keyed by schema (incl. its JSON schema) + prompt; 0 disables.
+CACHE_HOURS = float(os.getenv("OSINT_LLM_CACHE_HOURS", "24"))
+
+
+def _cache_file(schema: type[BaseModel], prompt: str):
+    import hashlib
+    import json
+
+    spec = json.dumps(schema.model_json_schema(), sort_keys=True)
+    key = hashlib.sha1(f"{schema.__name__}|{spec}|{prompt}".encode("utf-8")).hexdigest()
+    return SETTINGS.output_dir / "cache" / "llm" / key[:2] / f"{key}.json"
+
+
+def _cache_get(schema: type[T], prompt: str) -> T | None:
+    if CACHE_HOURS <= 0:
+        return None
+    path = _cache_file(schema, prompt)
+    try:
+        if time.time() - path.stat().st_mtime > CACHE_HOURS * 3600:
+            return None
+        return schema.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _cache_put(prompt: str, result: BaseModel) -> None:
+    if CACHE_HOURS <= 0:
+        return
+    path = _cache_file(type(result), prompt)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(result.model_dump_json(), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _attempts() -> list[tuple[str, str]]:
@@ -209,6 +249,10 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
     """
     import groq
 
+    cached = _cache_get(schema, prompt)
+    if cached is not None:
+        USAGE.add(cached=1)
+        return cached
     est = estimate_tokens(prompt)
     attempts = _attempts()
     if not attempts:
@@ -258,6 +302,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
             if out.get("parsed") is None:
                 last_err = out.get("parsing_error") or LLMError("model returned no structured output")
                 break
+            _cache_put(prompt, out["parsed"])
             return out["parsed"]
     USAGE.add(failures=1)
     raise LLMError(f"All models failed: {last_err}")

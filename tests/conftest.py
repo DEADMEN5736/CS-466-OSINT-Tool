@@ -12,3 +12,11 @@ def _no_dns_in_tests(monkeypatch):
     from osint.tools import crawler
 
     monkeypatch.setattr(crawler, "SSRF_GUARD", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_cache(monkeypatch):
+    """Keep tests independent: the LLM response cache is exercised explicitly in test_llm_cache."""
+    from osint import llm
+
+    monkeypatch.setattr(llm, "CACHE_HOURS", 0)

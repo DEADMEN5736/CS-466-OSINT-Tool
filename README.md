@@ -174,6 +174,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_CACHE_HOURS` | `24` | On-disk HTTP cache for target pages (`output/cache`); timeouts and errors are remembered for 1 h. `0` disables it |
 | `OSINT_SPILLOVER_SECONDS` | `8` | Use the fallback model instead of waiting longer than this |
 | `OSINT_RESERVE_MODELS` | `openai/gpt-oss-safeguard-20b` | Last-resort models with their own Groq quota, used when both main models are exhausted/failing or would make a call wait over `OSINT_RESERVE_SECONDS` (30). Empty disables |
+| `OSINT_LLM_CACHE_HOURS` | `24` | Reuse a structured LLM answer when the exact same prompt (same schema, same page text) comes up again, as on a repeat run of the same target. Saves quota and rate-limit waits; 0 disables |
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |

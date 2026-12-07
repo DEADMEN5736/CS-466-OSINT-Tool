@@ -684,3 +684,21 @@ def test_geocode_cache(tmp_path, monkeypatch):
     except gc.GeocodeError:
         pass
     assert not gc._cache_path("2 Other Rd", None).exists()        # failures are not cached
+
+
+def test_llm_cache(tmp_path, monkeypatch):
+    import dataclasses
+
+    from osint import llm
+
+    monkeypatch.setattr(llm, "SETTINGS", dataclasses.replace(llm.SETTINGS, output_dir=tmp_path))
+    monkeypatch.setattr(llm, "CACHE_HOURS", 24)
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    calls = []
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls)(model))
+    first = llm.invoke_structured(TargetCompany, "same prompt")
+    again = llm.invoke_structured(TargetCompany, "same prompt")
+    other = llm.invoke_structured(TargetCompany, "different prompt")
+    assert len(calls) == 2 and first == again and other.name
+    assert llm.USAGE.cached >= 1 and "reused from the LLM cache" in llm.USAGE.describe()

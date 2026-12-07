@@ -46,17 +46,17 @@ Q&A agent (create_agent + tools + memory)
 | `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
 | `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target | ✅ |
 | `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating** | – |
-| `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs | – |
-| `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output) | ✅ |
+| `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs. **Listing pages** (staff, team, directory) are preferred over one-page-per-person profile folders, which enrichment covers without LLM calls | – |
+| `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output). Photos, social links and profile links are then matched to each person from the page's HTML (`media.py`) | ✅ |
 | `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
 | `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
-| `summarize` | Infers the email format deterministically, then the **LLM writes `ReconSummary`** | ✅ |
+| `summarize` | Infers the email format and **likely emails** for people without one, runs **automated findings checks**, then the **LLM writes `ReconSummary`** with additional grounded findings | ✅ |
 | `build_index` | **RAG:** chunks every page and document, embeds them locally (sentence-transformers) and stores them in **Chroma** | – |
-| `export` | Writes a 5-sheet Excel workbook | – |
+| `export` | Writes the Excel workbook plus a JSON copy of the run, which the UI can replay | – |
 
 ### Advanced features implemented
-1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, and a list reducer (`Annotated[list, operator.add]`) merges their state.
-2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary`). Validators normalize emails, URLs and names.
+1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, List reducers (`Annotated[list, operator.add]`) merge their state, and a custom **merge-by-person reducer** lets enrichment fill gaps without creating duplicate rows.
+2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary` with a list of `Finding`s). Validators normalize emails, phone numbers, URLs and names.
 3. **Retrieval-Augmented Generation (RAG).** Handbook PDFs (up to 80 pages each) and crawled pages are chunked, embedded with `all-MiniLM-L6-v2` (runs locally, no API key) and stored in a persisted Chroma index for each run. A **tool-calling agent** (`langchain.agents.create_agent`) answers questions with two tools: semantic `search_documents` and `find_people` over the extracted tables. Every answer cites its source URLs.
 4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
 5. **Middleware and guardrails.**
@@ -69,8 +69,16 @@ Q&A agent (create_agent + tools + memory)
 - Geocoding/search/HTTP failures are caught per call and logged. The run continues with whatever data it has.
 - An address that isn't found or a website that can't be resolved routes to the `fail` node with a clear message.
 - Out-of-scope URLs and redirects, robots.txt blocks, oversized responses and malformed PDFs are all caught.
-- LLM calls go through a **per-model token budget**, so the tool waits instead of hitting Groq's 8k-tokens/minute free-tier limit. On HTTP 429 it sleeps for the server's `retry-after` hint, then falls back to the second model. If both fail, that page is skipped and recorded. The report's Summary sheet shows LLM usage (calls, tokens, time spent waiting, retries).
+- **LLM rate limits and quotas** (`llm.py`):
+  - A per-model sliding-window token budget, fed with *actual* usage including hidden reasoning tokens, keeps calls under Groq's 8k-tokens/minute free-tier limit.
+  - When the primary model would make a call wait, the call **spills over** to the fallback model, which has its own budget.
+  - On HTTP 429 per-minute errors the tool sleeps for the server's retry hint.
+  - On **daily-quota** errors the model is marked exhausted and skipped for the rest of the run, with no waiting.
+  - On malformed tool calls (HTTP 400) it moves to the fallback model, then to JSON-schema mode.
+  - gpt-oss models run with `reasoning_effort=low`, which cut reasoning tokens by about 95% in testing.
+  - The report's Summary sheet shows LLM usage.
 - Missing API keys are reported up front.
+- **Replay without API calls:** every run is also saved as JSON. In the UI, **📂 Load a previous run** shows a finished run instantly, which is useful if API quotas run out during a demo.
 
 ---
 
@@ -119,8 +127,9 @@ python -m pytest -q
 
 | Sheet | Contents |
 |---|---|
-| Summary | Target, scope, counts, inferred email format, executive summary, risks, recommendations, errors |
-| Employees | Name, affiliation (employee / affiliate / external), title, department, email, phone, location, photo URL, social profile links, source URL |
+| Summary | Target, scope, counts, email provider and spoofability, inferred email format, executive summary, findings count, LLM usage, errors |
+| Findings | Severity-coloured findings (critical to info) with category, evidence, recommendation, and whether they came from an automated check or LLM analysis |
+| Employees | Name, affiliation (employee / affiliate / external), title, department, verified email, **inferred email (unverified)**, phone, location, photo URL, social profile links, source URL |
 | Org Social Accounts | The organization's own LinkedIn/X/Facebook/YouTube accounts found on its pages |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
 | Email Security | MX hosts and provider, SPF/DMARC records, spoofability rating with reasons, third-party senders |
@@ -138,6 +147,8 @@ python -m pytest -q
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
 | `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
+| `OSINT_SPILLOVER_SECONDS` | `8` | Use the fallback model instead of waiting longer than this |
+| `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 
@@ -170,9 +181,11 @@ tests/test_offline.py
 - Photos and social profiles are only taken from the target's own pages. They're matched to people by DOM proximity, alt text and filename/URL slug (`osint/media.py`), and never by searching third-party sites for private individuals.
 - Version 1 stays on the target's own website. LinkedIn and other third-party sources are out of scope, partly because their terms forbid scraping.
 - JavaScript-rendered directories aren't executed (no headless browser).
-- The Groq free tier has tight token-per-minute limits, so large page budgets slow down while it retries and falls back.
+- The Groq free tier allows 8k tokens per minute and **200k tokens per day per model**. One full run uses about 15–25k tokens, so roughly 8–12 runs a day across both models. Load a saved run for demos.
+- Inferred emails are pattern guesses, kept in their own column. Common surnames may in reality use numbered variants (e.g. `dhamilton1@`).
+- Two different people with the same first and last name would be merged into one row.
 - RAG answers can only cover what the crawl collected. With a small page budget, a department's page may not have been fetched, and the agent will then say so rather than guess.
-- Possible additions: DNS (MX/SPF/DMARC) and certificate-transparency subdomain enumeration, PDF metadata extraction, a Postgres-backed history of runs, and an MCP server exposing the tools.
+- Possible additions: certificate-transparency subdomain enumeration, PDF metadata extraction, a Postgres-backed history of runs with diffs between scans, and an MCP server exposing the tools.
 
 ## Acknowledgements
 - Built with LangChain, LangGraph, Groq, Tavily, OpenStreetMap (Nominatim/Overpass, © OpenStreetMap contributors), BeautifulSoup, pypdf, openpyxl and Streamlit, Chroma and sentence-transformers.

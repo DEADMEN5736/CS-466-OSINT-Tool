@@ -70,8 +70,10 @@ Q&A agent (create_agent + tools + memory)
      | Hybrid (dense + BM25, RRF) | 0.79 | 0.68 |
      | Contextual headers + dense | 0.79 | 0.70 |
      | **Contextual headers + hybrid** (used) | **0.86** | **0.73** |
+     | + cross-encoder reranker (`ms-marco-MiniLM-L-6-v2`, pool 12 / 40) | 0.86 | 0.74 |
 
      The two remaining misses ("Who is the CIO / the president?") are named-person lookups, which the agent answers with `find_people` instead. A suspected problem, table-of-contents chunks crowding results, turned out to take only 2% of top-4 slots, so it was left alone.
+     A **cross-encoder reranker** is built in (`OSINT_RERANK_MODEL`) but off by default: it matched hybrid recall and moved MRR by only 0.01 (one answer up from rank 4 to 1, another down from 1 to 3), which does not justify a 90 MB model and extra latency per question.
 4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
 5. **Middleware and guardrails.**
    - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b → reserve model), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
@@ -211,6 +213,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `OSINT_LOCAL_MODEL` | *(empty)* | Optional local model served by Ollama (e.g. `qwen2.5:7b`), tried after every Groq model, with no quota or rate limit. Needs Ollama running and `pip install langchain-ollama`; skipped (with the reason shown in the UI sidebar) otherwise. `OLLAMA_BASE_URL` defaults to `http://localhost:11434` |
 | `OSINT_WAYBACK_CHECK` | `12` | Archived people/document URLs re-checked on the live site per run to find removed-but-archived pages; 0 disables the web archive check |
+| `OSINT_RERANK_MODEL` | *(empty)* | Cross-encoder that re-orders the top `OSINT_RERANK_POOL` (12) hybrid results for the Q&A agent, e.g. `cross-encoder/ms-marco-MiniLM-L-6-v2`. Off by default: measured gain on the Bradley eval set was negligible |
 | `OSINT_RETENTION_DAYS` | `0` | Delete this tool's saved reports, run files and RAG indexes older than N days at the end of each run (data minimisation); 0 keeps everything |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 

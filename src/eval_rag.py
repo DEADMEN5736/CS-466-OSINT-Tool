@@ -4,7 +4,7 @@
     python src/eval_rag.py --index output/indexes/<name> --set eval/bradley_rag.json -k 4 --mode hybrid
 
 Each question has a `gold` regex; a retrieved chunk is relevant when it matches. Reports, per
-retrieval mode (dense / bm25 / hybrid): recall@k (a relevant chunk is in the top k), MRR@k, and
+retrieval mode (dense / bm25 / hybrid / rerank): recall@k (a relevant chunk is in the top k), MRR@k, and
 the share of top-k slots taken by table-of-contents chunks (keyword-dense, answer-free noise).
 """
 
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from osint.rag import _bm25, is_toc_chunk, list_indexes, retrieve  # noqa: E402
 
-MODES = ["dense", "bm25", "hybrid"]
+MODES = ["dense", "bm25", "hybrid", "rerank"]
 
 
 def score(ranked_texts: list[str], gold: str) -> tuple[int | None, int]:

@@ -12,6 +12,7 @@ and an in-memory checkpointer, so follow-up questions keep conversation context.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import uuid
@@ -280,10 +281,50 @@ def hybrid_search(store, bm25: BM25, query: str, k: int, pool: int = 20, rrf_k: 
     return [by_key[key] for key, _ in sorted(fused.items(), key=lambda kv: -kv[1])[:k]]
 
 
+# Off by default: on the Bradley eval set it matched hybrid recall@4 (0.86) and moved MRR@4 only
+# 0.73 -> 0.74, not worth a 90 MB model and extra latency. Try e.g. cross-encoder/ms-marco-MiniLM-L-6-v2.
+RERANK_MODEL = os.getenv("OSINT_RERANK_MODEL", "").strip()
+RERANK_POOL = int(os.getenv("OSINT_RERANK_POOL", "12"))
+
+
+@lru_cache(maxsize=1)
+def _cross_encoder():
+    from sentence_transformers import CrossEncoder
+
+    return CrossEncoder(RERANK_MODEL, max_length=512)
+
+
+def rerank(query: str, docs: list[Document], k: int) -> list[Document]:
+    """Re-order candidates with a cross-encoder, which reads query and passage together.
+
+    Bi-encoder embeddings and BM25 score the query and each chunk separately; a cross-encoder
+    scores each (query, chunk) pair jointly, which is slower but much better at telling a chunk that
+    *answers* the question from one that merely shares its words. Falls back to the input order if
+    the model is disabled or cannot be loaded.
+    """
+    if not RERANK_MODEL or len(docs) <= 1:
+        return docs[:k]
+    try:
+        scores = _cross_encoder().predict([(query, d.page_content[:2000]) for d in docs])
+    except Exception:
+        return docs[:k]
+    order = sorted(range(len(docs)), key=lambda i: -float(scores[i]))
+    return [docs[i] for i in order[:k]]
+
+
+def search(index_dir: str | Path, query: str, k: int = 4) -> list[Document]:
+    """The retrieval used by the agent: hybrid candidates, then cross-encoder reranking."""
+    store, _ = _load(index_dir)
+    pool = hybrid_search(store, _bm25(str(index_dir)), query, max(k, RERANK_POOL))
+    return rerank(query, pool, k)
+
+
 def retrieve(index_dir: str | Path, query: str, k: int = 5, mode: str = "hybrid") -> list[Document]:
     store, _ = _load(index_dir)
     if mode == "dense":
         return store.similarity_search(query, k=k)
+    if mode == "rerank":
+        return search(index_dir, query, k)
     return hybrid_search(store, _bm25(str(index_dir)), query, k)
 
 
@@ -326,7 +367,7 @@ class ReconQA:
         @tool
         def search_documents(query: str) -> str:
             """Semantic search over the target's handbooks, policies and crawled pages. Returns text excerpts with source URLs."""
-            hits = hybrid_search(store, _bm25(str(index_path)), query, k=4)  # dense + BM25, fused by RRF
+            hits = search(index_path, query, k=4)  # dense + BM25 fused by RRF, optional reranker
             if not hits:
                 return "No matching passages."
             # keep tool output small: Groq's free tier caps each request at ~8k tokens

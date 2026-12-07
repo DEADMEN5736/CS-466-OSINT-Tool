@@ -84,3 +84,30 @@ def test_suggested_questions():
     assert qs[0] == "What security-relevant procedures does the IT Policy describe?"
     assert "Who works in IT or the help desk, and how can they be reached?" in qs
     assert suggest_questions([], []) == []
+
+
+def test_rerank_reorders_with_cross_encoder(monkeypatch):
+    from langchain_core.documents import Document
+
+    from osint import rag
+
+    docs = [Document(page_content=t) for t in ("campus parking map", "reset your password at the help desk",
+                                               "password policy table of contents")]
+
+    class FakeCE:
+        def predict(self, pairs):
+            return [3.0 if "reset" in p else 1.0 if "password" in p else 0.0 for _, p in pairs]
+
+    monkeypatch.setattr(rag, "RERANK_MODEL", "fake")
+    monkeypatch.setattr(rag, "_cross_encoder", lambda: FakeCE())
+    out = rag.rerank("how do I reset my password", docs, 2)
+    assert [d.page_content for d in out] == ["reset your password at the help desk",
+                                             "password policy table of contents"]
+    monkeypatch.setattr(rag, "RERANK_MODEL", "")                       # disabled: input order kept
+    assert rag.rerank("q", docs, 2) == docs[:2]
+
+    def broken():
+        raise OSError("model download failed")
+    monkeypatch.setattr(rag, "RERANK_MODEL", "fake")
+    monkeypatch.setattr(rag, "_cross_encoder", broken)
+    assert rag.rerank("q", docs, 1) == docs[:1]                        # never breaks the agent

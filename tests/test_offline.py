@@ -653,3 +653,34 @@ def test_robots_txt_follows_rfc9309(tmp_path, monkeypatch):
         raise AssertionError("should be blocked")
     except FetchError as e:
         assert "RFC 9309" in str(e)
+
+
+def test_geocode_cache(tmp_path, monkeypatch):
+    import dataclasses
+
+    from osint.models import OrgCandidate
+    from osint.tools import geocode as gc
+
+    monkeypatch.setattr(gc, "SETTINGS", dataclasses.replace(gc.SETTINGS, output_dir=tmp_path))
+    calls = []
+
+    def fake(address, company):
+        calls.append(address)
+        return gc.GeocodeResult(lat=1.0, lon=2.0, display_name="X", candidates=[OrgCandidate(name="X U", website="https://x.edu")])
+
+    monkeypatch.setattr(gc, "_geocode_uncached", fake)
+    a = gc.geocode_address("1 Main St,  Peoria", "X U")
+    b = gc.geocode_address("1 main st, peoria", "x u")          # same key after normalising case/spaces
+    assert len(calls) == 1 and b.candidates[0].website == "https://x.edu" and a.lat == b.lat
+    gc.geocode_address("1 Main St, Peoria", None)                 # different company -> different entry
+    assert len(calls) == 2
+
+    def boom(address, company):
+        raise gc.GeocodeError("down")
+
+    monkeypatch.setattr(gc, "_geocode_uncached", boom)
+    try:
+        gc.geocode_address("2 Other Rd", None)
+    except gc.GeocodeError:
+        pass
+    assert not gc._cache_path("2 Other Rd", None).exists()        # failures are not cached

@@ -1,12 +1,17 @@
 """Tool 1: Geocoding + nearby-organization lookup using OpenStreetMap (Nominatim + Overpass).
 
 Both services are free and keyless, but have usage policies: identify yourself with a
-User-Agent and keep to roughly one request per second.
+User-Agent, keep to roughly one request per second, and cache results. Results are cached on
+disk for OSINT_GEOCODE_CACHE_DAYS (default 7): a building's occupants rarely change, and a
+repeat run skips ~30 s of slow Overpass queries.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -83,11 +88,52 @@ def _overpass_nearby(lat: float, lon: float, radius_m: int = 150) -> list[OrgCan
     return out
 
 
-def geocode_address(address: str, company_name: str | None = None) -> GeocodeResult:
-    """Resolve an address to coordinates and list organizations found there.
+CACHE_DAYS = float(os.getenv("OSINT_GEOCODE_CACHE_DAYS", "7"))
 
-    Raises GeocodeError if the address cannot be located at all.
+
+def _cache_path(address: str, company_name: str | None):
+    key = " ".join(address.lower().split()) + "|" + " ".join((company_name or "").lower().split())
+    return SETTINGS.output_dir / "cache" / "geocode" / (hashlib.sha1(key.encode()).hexdigest() + ".json")
+
+
+def _cache_get(address: str, company_name: str | None) -> GeocodeResult | None:
+    path = _cache_path(address, company_name)
+    try:
+        if CACHE_DAYS <= 0 or time.time() - path.stat().st_mtime > CACHE_DAYS * 86400:
+            return None
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return GeocodeResult(lat=d["lat"], lon=d["lon"], display_name=d["display_name"],
+                             candidates=[OrgCandidate(**c) for c in d["candidates"]])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _cache_put(address: str, company_name: str | None, result: GeocodeResult) -> None:
+    if CACHE_DAYS <= 0:
+        return
+    path = _cache_path(address, company_name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"lat": result.lat, "lon": result.lon, "display_name": result.display_name,
+                                    "candidates": [c.model_dump() for c in result.candidates]}), encoding="utf-8")
+    except OSError:
+        pass  # caching is best-effort
+
+
+def geocode_address(address: str, company_name: str | None = None) -> GeocodeResult:
+    """Resolve an address to coordinates and list organizations found there (cached on disk).
+
+    Raises GeocodeError if the address cannot be located at all (failures are not cached).
     """
+    cached = _cache_get(address, company_name)
+    if cached:
+        return cached
+    result = _geocode_uncached(address, company_name)
+    _cache_put(address, company_name, result)
+    return result
+
+
+def _geocode_uncached(address: str, company_name: str | None) -> GeocodeResult:
     try:
         results = _nominatim(address)
     except requests.RequestException as e:

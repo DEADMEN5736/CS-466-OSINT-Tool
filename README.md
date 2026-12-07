@@ -168,6 +168,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
 | `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
+| `OSINT_GEOCODE_CACHE_DAYS` | `7` | Geocoding/nearby-organization results cached on disk (Nominatim's policy asks clients to cache). Cuts the geocode step from ~32 s to under 1 s on repeat runs |
 | `OSINT_SITEMAP_TIMEOUT` | `120` | Read timeout for sitemaps, which are often generated on the fly (Bradley's takes ~43 s; cached for 24 h after) |
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
 | `OSINT_CACHE_HOURS` | `24` | On-disk HTTP cache for target pages (`output/cache`); timeouts and errors are remembered for 1 h. `0` disables it |

@@ -71,11 +71,14 @@ def write_report(state: dict, path: Path) -> Path:
         ("Role contacts", len(state.get("role_contacts", []))),
         ("Documents analyzed", len(docs)),
         ("RAG index", f"{state.get('index_chunks', 0)} chunks at {state.get('index_path')}" if state.get("index_path") else "not built"),
+        ("Email provider", (state.get("email_security") or {}).get("provider", "unknown")),
+        ("Email spoofability", ((state.get("email_security") or {}).get("spoofability") or "unknown").upper()),
         ("Email format", summary.get("email_format") or fmt.get("description") or "Not determined"),
         ("", ""),
         ("Executive summary", summary.get("executive_summary", "")),
         ("Key risks", "\n".join(f"• {r}" for r in summary.get("key_risks", []))),
         ("Recommendations", "\n".join(f"• {r}" for r in summary.get("recommendations", []))),
+        ("LLM usage", state.get("llm_usage", "")),
         ("Errors / warnings", "\n".join(state.get("errors", [])[:30])),
     ]
     for k, v in rows:
@@ -98,6 +101,27 @@ def write_report(state: dict, path: Path) -> Path:
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]
             for r in state.get("role_contacts", [])],
            [32, 32, 18, 60])
+
+    sec = state.get("email_security") or {}
+    if sec:
+        ws2 = wb.create_sheet("Email Security")
+        ws2.column_dimensions["A"].width = 26
+        ws2.column_dimensions["B"].width = 110
+        for k, v in [
+            ("Domain", sec.get("domain")), ("Mail provider", sec.get("provider")),
+            ("MX hosts", "\n".join(sec.get("mx", []))),
+            ("SPF record", sec["spf"].get("record") or "MISSING"), ("SPF 'all' qualifier", sec["spf"].get("all")),
+            ("DMARC record", sec["dmarc"].get("record") or "MISSING"), ("DMARC policy", sec["dmarc"].get("policy")),
+            ("DMARC subdomain policy", sec["dmarc"].get("subdomain_policy")), ("DMARC reports to", sec["dmarc"].get("rua")),
+            ("Spoofability", (sec.get("spoofability") or "").upper()),
+            ("Why", "\n".join(sec.get("reasons", []))),
+            ("Authorized third-party senders", "\n".join(sec.get("senders", []))),
+        ]:
+            ws2.append([k, "" if v is None else v])
+        for row in ws2.iter_rows():
+            row[0].font = Font(bold=True)
+            for c in row:
+                c.alignment = WRAP
 
     _sheet(wb, "Org Social Accounts", ["Network", "URL", "Found on"],
            [[s.get("network"), s.get("url"), s.get("source_url")] for s in state.get("org_socials", [])],

@@ -21,12 +21,15 @@ validate_input ──(invalid)────────────────�
      │ (needs search)                           │
 resolve_target ──(no website found)─────────────┼──────► fail
      │                                          │
-     └──────────────► discover ◄────────────────┘
-                         │ ──(nothing found)──────┐
-            ┌────────────┴────────────┐           │
-     extract_people          analyze_documents    │   (parallel branches)
-            └────────────┬────────────┘           │
-                     summarize ◄──────────────────┘
+     └─────────────► infra_recon ◄──────────────┘   (DNS: MX / SPF / DMARC)
+                         │
+                      discover ──(nothing found)──────┐
+            ┌────────────┴────────────┐               │
+     extract_people          analyze_documents        │   (parallel branches)
+            │                         │               │
+     enrich_profiles (no LLM)         │               │
+            └────────────┬────────────┘               │
+                     summarize ◄──────────────────────┘
                          │
                     build_index ──► Chroma vector store (RAG)
                          │
@@ -42,8 +45,10 @@ Q&A agent (create_agent + tools + memory)
 | `validate_input` | Guardrail: requires an authorization acknowledgement, validates the address, checks API keys | – |
 | `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
 | `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target | ✅ |
+| `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating** | – |
 | `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs | – |
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output) | ✅ |
+| `enrich_profiles` | Follows each person's in-scope profile link and fills in a missing email, phone or photo deterministically (no LLM tokens) | – |
 | `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
 | `summarize` | Infers the email format deterministically, then the **LLM writes `ReconSummary`** | ✅ |
 | `build_index` | **RAG:** chunks every page and document, embeds them locally (sentence-transformers) and stores them in **Chroma** | – |
@@ -64,7 +69,7 @@ Q&A agent (create_agent + tools + memory)
 - Geocoding/search/HTTP failures are caught per call and logged. The run continues with whatever data it has.
 - An address that isn't found or a website that can't be resolved routes to the `fail` node with a clear message.
 - Out-of-scope URLs and redirects, robots.txt blocks, oversized responses and malformed PDFs are all caught.
-- LLM failures fall back to the second model, and if both fail, that page is skipped and recorded.
+- LLM calls go through a **per-model token budget**, so the tool waits instead of hitting Groq's 8k-tokens/minute free-tier limit. On HTTP 429 it sleeps for the server's `retry-after` hint, then falls back to the second model. If both fail, that page is skipped and recorded. The report's Summary sheet shows LLM usage (calls, tokens, time spent waiting, retries).
 - Missing API keys are reported up front.
 
 ---
@@ -118,6 +123,7 @@ python -m pytest -q
 | Employees | Name, affiliation (employee / affiliate / external), title, department, email, phone, location, photo URL, social profile links, source URL |
 | Org Social Accounts | The organization's own LinkedIn/X/Facebook/YouTube accounts found on its pages |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
+| Email Security | MX hosts and provider, SPF/DMARC records, spoofability rating with reasons, third-party senders |
 | Documents | Handbook/policy title, type, sensitivity, summary, security-relevant items, URL |
 | Crawl Log | Every URL fetched, why, and the outcome |
 
@@ -130,6 +136,8 @@ python -m pytest -q
 | `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents) |
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
+| `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
+| `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 
@@ -146,11 +154,14 @@ src/
     llm.py            Groq LLMs with fallback
     rag.py            Chunking, embeddings, Chroma index, Q&A agent + middleware
     analysis.py       Hallucination guard + email-format inference
+    media.py          Photo / social-link / profile-link association
+    enrich.py         Profile-page contact extraction + people merge reducer
     export.py         Excel writer
     config.py         Settings / env
     tools/
       geocode.py      OpenStreetMap Nominatim + Overpass
       search.py       Tavily web search
+      dns_recon.py    MX/SPF/DMARC via DNS-over-HTTPS, spoofability rating
       crawler.py      Scoped, polite fetcher; sitemap/link discovery; HTML/PDF text
 tests/test_offline.py
 ```

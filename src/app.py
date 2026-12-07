@@ -18,6 +18,8 @@ NODE_LABELS = {
     "validate_input": "Validating input & guardrails",
     "geocode": "Geocoding address (OpenStreetMap)",
     "resolve_target": "Identifying organization (Tavily + LLM)",
+    "infra_recon": "Checking email security (DNS: MX / SPF / DMARC)",
+    "enrich_profiles": "Enriching from profile pages (no LLM)",
     "discover": "Discovering pages (sitemaps, links, scoped search)",
     "extract_people": "Extracting people (LLM structured output)",
     "analyze_documents": "Analyzing handbooks & policies (LLM)",
@@ -102,7 +104,13 @@ with report_tab:
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            type="primary")
 
-        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Crawl log", "Errors"])
+        sec = result.get("email_security") or {}
+        if sec:
+            color = {"high": "🔴", "medium": "🟠", "low": "🟢"}.get(sec.get("spoofability"), "⚪")
+            st.markdown(f"**Email:** {sec['provider']} · **Spoofability:** {color} {sec['spoofability'].upper()} "
+                        f"(SPF `{sec['spf']['all']}`, DMARC `{sec['dmarc']['policy']}`)")
+
+        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Email security", "Crawl log", "Errors"])
         with tabs[0]:
             st.write(s.get("executive_summary", ""))
             if s.get("key_risks"):
@@ -136,8 +144,19 @@ with report_tab:
                     st.markdown("\n".join(f"- {i}" for i in d.get("security_relevant_items", [])))
                     st.caption(d["url"])
         with tabs[4]:
-            st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
+            if not sec:
+                st.write("Not available.")
+            else:
+                st.markdown("\n".join(f"- {r}" for r in sec.get("reasons", [])))
+                st.markdown("**MX:** " + ", ".join(f"`{m}`" for m in sec.get("mx", [])))
+                st.markdown("**SPF:** `" + (sec["spf"].get("record") or "missing") + "`")
+                st.markdown("**DMARC:** `" + (sec["dmarc"].get("record") or "missing") + "`")
+                if sec.get("senders"):
+                    st.markdown("**Services allowed to send as this domain:**\n" +
+                                "\n".join(f"- {s}" for s in sec["senders"]))
         with tabs[5]:
+            st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
+        with tabs[6]:
             for e in result.get("errors", []) or ["None"]:
                 st.write("• " + e)
 

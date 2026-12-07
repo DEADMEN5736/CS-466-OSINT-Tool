@@ -1,39 +1,24 @@
 """LangGraph workflow: address -> organization -> website -> pages -> structured intel -> Excel.
 
-                 ┌──────────────┐
-                 │validate_input│──(invalid)──────────────────────────┐
-                 └──────┬───────┘                                     │
-                        ▼                                             │
-                 ┌──────────────┐  (website known from map data)      │
-                 │   geocode    │─────────────────────┐               │
-                 └──────┬───────┘                     │               │
-          (needs search)▼                             │               │
-                 ┌──────────────┐                     │               │
-                 │resolve_target│──(no website)───────┼───────────────┤
-                 └──────┬───────┘                     │               │
-                        ▼                             ▼               ▼
-                 ┌──────────────────────────────────────┐        ┌────────┐
-                 │               discover               │        │  fail  │
-                 └──────┬──────────────────────┬────────┘        └────────┘
-                (parallel fan-out)             │(nothing found)
-            ┌───────────┴───────────┐          │
-            ▼                       ▼          │
-     ┌──────────────┐     ┌─────────────────┐  │
-     │extract_people│     │analyze_documents│  │
-     └──────┬───────┘     └────────┬────────┘  │
-            └───────────┬──────────┘           │
-                        ▼                      │
-                 ┌──────────────┐◄─────────────┘
-                 │  summarize   │
-                 └──────┬───────┘
-                        ▼
-                 ┌──────────────┐
-                 │ build_index  │  (RAG: chunk + embed into Chroma)
-                 └──────┬───────┘
-                        ▼
-                 ┌──────────────┐
-                 │    export    │
-                 └──────────────┘
+    validate_input ──(invalid)──────────────────────────────► fail
+         │
+      geocode ──(website known from OpenStreetMap)──┐
+         │ (needs search)                           │
+    resolve_target ──(no website found)─────────────┼──────► fail
+         │                                          │
+         └─────────────► infra_recon ◄──────────────┘   (DNS: MX / SPF / DMARC)
+                             │
+                          discover ──(nothing found)──────┐
+                ┌────────────┴────────────┐               │
+         extract_people          analyze_documents        │   (parallel branches)
+                │                         │               │
+         enrich_profiles (no LLM)         │               │
+                └────────────┬────────────┘               │
+                         summarize ◄──────────────────────┘
+                             │
+                        build_index ──► Chroma vector store (RAG)
+                             │
+                           export ──► Excel (.xlsx)
 """
 
 from __future__ import annotations
@@ -50,7 +35,8 @@ from langgraph.graph import END, START, StateGraph
 from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
 from .export import write_report
-from .llm import structured
+from .llm import USAGE, invoke_structured
+from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
 from .rag import RagError, build_index as rag_build_index
 from .models import (
@@ -77,6 +63,7 @@ from .tools.crawler import (
     registered_domain,
     score_url,
 )
+from .tools.dns_recon import DNSLookupError, email_security
 from .tools.geocode import GeocodeError, geocode_address
 from .tools.search import SearchError, web_search
 
@@ -94,11 +81,12 @@ class ReconState(TypedDict, total=False):
     candidates: list[dict]
     target: dict
     scope_domain: str
+    email_security: dict
     # discovery
     people_urls: list[str]
     doc_urls: list[str]
     # results (lists merged across parallel branches)
-    employees: Annotated[list[dict], operator.add]
+    employees: Annotated[list[dict], merge_people]  # merged by name, so enrichment can fill gaps
     role_contacts: Annotated[list[dict], operator.add]
     org_socials: Annotated[list[dict], operator.add]
     documents: Annotated[list[dict], operator.add]
@@ -112,6 +100,7 @@ class ReconState(TypedDict, total=False):
     index_chunks: int
     summary: dict
     report_path: str
+    llm_usage: str
     status: Literal["ok", "failed"]
 
 
@@ -155,6 +144,7 @@ def validate_input(state: ReconState) -> dict:
         require_keys()
     except ConfigError as e:
         problems.append(str(e))
+    USAGE.reset()
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "status": "ok",
@@ -221,11 +211,24 @@ def resolve_target(state: ReconState) -> dict:
         "\n\nIf no official website can be determined, set website to null and confidence to low."
     )
     try:
-        target: TargetCompany = structured(TargetCompany).invoke(prompt)
+        target: TargetCompany = invoke_structured(TargetCompany, prompt)
     except Exception as e:
         return {"errors": errors + [f"LLM failed while resolving target: {e}"], "log": ["LLM target resolution failed."]}
     return {"target": target.model_dump(), "errors": errors,
             "log": [f"LLM resolved target: {target.name} -> {target.website} ({target.confidence}): {target.reasoning}"]}
+
+
+def infra_recon(state: ReconState) -> dict:
+    """Passive DNS: mail provider, SPF/DMARC policy, third-party senders, spoofability rating."""
+    domain = registered_domain(state["target"]["website"])
+    try:
+        sec = email_security(domain)
+    except DNSLookupError as e:
+        return {"email_security": {}, "errors": [str(e)], "log": ["Email security lookup failed."]}
+    return {"email_security": sec,
+            "log": [f"Email: {sec['provider']}; SPF {sec['spf']['all'] or 'missing'}; "
+                    f"DMARC {sec['dmarc']['policy'] or 'missing'} -> spoofability {sec['spoofability'].upper()}; "
+                    f"{len(sec['senders'])} authorized third-party senders."]}
 
 
 def discover(state: ReconState) -> dict:
@@ -324,7 +327,7 @@ Page text:
 
 def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
-    fetcher, extractor = _fetcher(scope), structured(PageExtraction)
+    fetcher = _fetcher(scope)
     employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = 0
     for url in state.get("people_urls", []):
@@ -340,7 +343,8 @@ def extract_people(state: ReconState) -> dict:
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
         text = page.text[: SETTINGS.max_page_chars]
         try:
-            result: PageExtraction = extractor.invoke(EXTRACT_PROMPT.format(org=org, url=page.url, text=text))
+            result: PageExtraction = invoke_structured(PageExtraction,
+                                                       EXTRACT_PROMPT.format(org=org, url=page.url, text=text))
         except Exception as e:
             errors.append(f"LLM extraction failed on {url}: {e}")
             visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
@@ -358,7 +362,8 @@ def extract_people(state: ReconState) -> dict:
             dropped += int(bool(emp.email and not email)) + int(bool(emp.phone and not phone))
             m = media.get(emp.name, {})
             rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url,
-                                    "photo_url": m.get("photo_url"), "social_links": m.get("social_links", [])})
+                                    "photo_url": m.get("photo_url"), "social_links": m.get("social_links", []),
+                                    "profile_url": m.get("profile_url")})
             key = rec.name.lower()
             if key in employees:  # merge: keep the first non-empty value of each field
                 old = employees[key]
@@ -383,6 +388,50 @@ def extract_people(state: ReconState) -> dict:
             "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}
 
 
+def enrich_profiles(state: ReconState) -> dict:
+    """Follow each person's in-scope profile link and fill missing email/phone/photo (no LLM)."""
+    scope = state["scope_domain"]
+    fetcher = _fetcher(scope)
+    visited_urls = {p["url"].rstrip("/") for p in state.get("pages_visited", [])}
+    todo = [e for e in state.get("employees", [])
+            if e.get("profile_url") and e["profile_url"].rstrip("/") not in visited_urls
+            and (not e.get("email") or not e.get("phone") or not e.get("photo_url"))]
+    # people with no email first, employees before affiliates
+    todo.sort(key=lambda e: (bool(e.get("email")), e.get("affiliation", "employee") != "employee"))
+    todo = todo[: SETTINGS.max_profiles]
+    updates, visited, errors, corpus = [], [], [], []
+    gained = {"email": 0, "phone": 0, "photo_url": 0}
+    for emp in todo:
+        url = emp["profile_url"]
+        try:
+            page = fetcher.fetch_page(url)
+        except (FetchError, OutOfScopeError) as e:
+            errors.append(str(e))
+            visited.append({"url": url, "purpose": "profile", "status": "error", "found": 0})
+            continue
+        if page.content_type != "html":
+            continue
+        corpus.append({"url": page.url, "title": f"Profile: {emp['name']}", "kind": "page", "text": page.text})
+        email, phone = extract_profile_contacts(page.text, emp["name"], scope)
+        try:
+            media, _ = associate_media(page.html, page.url, [emp["name"]])
+            photo = media.get(emp["name"], {}).get("photo_url")
+            socials = media.get(emp["name"], {}).get("social_links", [])
+        except Exception:
+            photo, socials = None, []
+        upd = {"name": emp["name"], "email": email, "phone": phone, "photo_url": photo, "social_links": socials}
+        new = [k for k in gained if upd.get(k) and not emp.get(k)]
+        for k in new:
+            gained[k] += 1
+        if new:
+            upd["enriched_from"] = page.url
+        updates.append(upd)
+        visited.append({"url": page.url, "purpose": "profile", "status": "ok", "found": len(new)})
+    log = [f"Profile enrichment: visited {len(visited)} profile pages; gained {gained['email']} emails, "
+           f"{gained['phone']} phones, {gained['photo_url']} photos."]
+    return {"employees": updates, "pages_visited": visited, "errors": errors, "corpus": corpus, "log": log}
+
+
 DOC_PROMPT = """You are reviewing a document published by {org} as part of an authorized penetration test /
 OSINT assessment. Summarize it and list concrete facts that an attacker could use (help-desk procedures,
 password/MFA rules, physical access and badges, VPN/remote access, software and vendors in use, approval
@@ -397,7 +446,7 @@ Text:
 
 def analyze_documents(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
-    fetcher, analyzer = _fetcher(scope), structured(DocumentAnalysis)
+    fetcher = _fetcher(scope)
     docs, visited, errors, corpus = [], [], [], []
     for url in state.get("doc_urls", []):
         try:
@@ -417,8 +466,8 @@ def analyze_documents(state: ReconState) -> dict:
             continue
         corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
         try:
-            result: DocumentAnalysis = analyzer.invoke(
-                DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars]))
+            prompt = DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars])
+            result: DocumentAnalysis = invoke_structured(DocumentAnalysis, prompt)
         except Exception as e:
             errors.append(f"LLM document analysis failed on {url}: {e}")
             visited.append({"url": url, "purpose": "document", "status": "llm error", "found": 0})
@@ -451,6 +500,7 @@ def summarize(state: ReconState) -> dict:
         f"Departments seen: {', '.join(depts) or 'n/a'}\n"
         f"Role mailboxes: {', '.join(sorted({r['email'] for r in state.get('role_contacts', []) if r.get('email')})[:15]) or 'n/a'}\n"
         f"Email format analysis: {fmt}\n"
+        f"Email security (DNS): {_email_sec_brief(state.get('email_security') or {})}\n"
         f"Documents: " + "; ".join(
             f"{d['title']} [{d['doc_type']}, sensitivity {d['sensitivity']}]: {' | '.join(d['security_relevant_items'][:4])}"
             for d in docs[:10]) +
@@ -458,7 +508,7 @@ def summarize(state: ReconState) -> dict:
         "Set email_format to a short human description of the inferred pattern, or null if unknown."
     )
     try:
-        summary = structured(ReconSummary).invoke(prompt).model_dump()
+        summary = invoke_structured(ReconSummary, prompt).model_dump()
     except Exception as e:
         summary = ReconSummary(executive_summary=f"(LLM summary unavailable: {e})",
                                email_format=fmt.get("description")).model_dump()
@@ -486,15 +536,24 @@ def build_index(state: ReconState) -> dict:
             "log": [f"RAG index built: {chunks} chunks from {len(corpus)} sources -> {path}"]}
 
 
+def _email_sec_brief(sec: dict) -> str:
+    if not sec:
+        return "not available"
+    return (f"provider {sec['provider']}, SPF {sec['spf']['all']}, DMARC {sec['dmarc']['policy']}, "
+            f"spoofability {sec['spoofability']} ({' '.join(sec['reasons'])}); "
+            f"third-party senders: {', '.join(sec['senders'][:8]) or 'none'}")
+
+
 def export(state: ReconState) -> dict:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = (state.get("scope_domain") or "target").replace(".", "_")
     path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
     try:
-        write_report(state, path)
+        write_report({**state, "llm_usage": USAGE.describe()}, path)
     except Exception as e:
         return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
-    return {"report_path": str(path), "log": [f"Report written to {path}"]}
+    return {"report_path": str(path), "llm_usage": USAGE.describe(),
+            "log": [USAGE.describe(), f"Report written to {path}"]}
 
 
 def fail(state: ReconState) -> dict:
@@ -509,14 +568,14 @@ def route_after_validate(state: ReconState) -> str:
 
 def route_after_geocode(state: ReconState) -> str:
     if state.get("target", {}).get("website"):
-        return "discover"
+        return "infra_recon"
     if not state.get("location") and not state.get("company_name"):
         return "fail"  # address not found and nothing else to search for
     return "resolve_target"
 
 
 def route_after_resolve(state: ReconState) -> str:
-    return "discover" if state.get("target", {}).get("website") else "fail"
+    return "infra_recon" if state.get("target", {}).get("website") else "fail"
 
 
 def route_after_discover(state: ReconState) -> list[str] | str:
@@ -530,16 +589,19 @@ def route_after_discover(state: ReconState) -> list[str] | str:
 def build_graph():
     g = StateGraph(ReconState)
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
-                     ("discover", discover), ("extract_people", extract_people),
+                     ("infra_recon", infra_recon), ("discover", discover), ("extract_people", extract_people),
+                     ("enrich_profiles", enrich_profiles),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
                      ("build_index", build_index), ("export", export), ("fail", fail)]:
         g.add_node(name, fn)
     g.add_edge(START, "validate_input")
     g.add_conditional_edges("validate_input", route_after_validate, ["geocode", "fail"])
-    g.add_conditional_edges("geocode", route_after_geocode, ["discover", "resolve_target", "fail"])
-    g.add_conditional_edges("resolve_target", route_after_resolve, ["discover", "fail"])
+    g.add_conditional_edges("geocode", route_after_geocode, ["infra_recon", "resolve_target", "fail"])
+    g.add_conditional_edges("resolve_target", route_after_resolve, ["infra_recon", "fail"])
+    g.add_edge("infra_recon", "discover")
     g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
-    g.add_edge(["extract_people", "analyze_documents"], "summarize")  # join: waits for both branches
+    g.add_edge("extract_people", "enrich_profiles")
+    g.add_edge(["enrich_profiles", "analyze_documents"], "summarize")  # join: waits for both branches
     g.add_edge("summarize", "build_index")
     g.add_edge("build_index", "export")
     g.add_edge("export", END)

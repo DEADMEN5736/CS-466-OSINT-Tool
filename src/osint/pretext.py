@@ -54,7 +54,27 @@ DOC_SIGNALS = {
     "remote access / VPN": r"\bvpn\b|remote access",
     "MFA / two-factor": r"\bmfa\b|multi-?factor|two-?factor|duo\b",
     "payment / purchasing process": r"purchase order|invoice|reimburse|vendor (setup|form)|payment",
+    "payroll / direct deposit": r"payroll|direct deposit|w-?2\b|pay ?stub",
 }
+# which document signals make each group's pretext sound like an insider
+GROUP_SIGNALS = {"IT / privileged access": ("password reset", "help desk procedure", "remote access / VPN",
+                                            "MFA / two-factor"),
+                 "Finance / payments": ("payment / purchasing process",),
+                 "HR / personnel data": ("payroll / direct deposit",)}
+
+
+def likelihood(reachable: int, members: int, spoofability: str | None, predictable_format: bool,
+               doc_hits: int) -> tuple[str, int]:
+    """(high|medium|low, points). Points come from what differs between groups, not only org-wide facts:
+    share of the group an attacker can reach (0-2; five or more people count as partial reach), spoofable mail
+    (high 2, medium 1), a guessable address format (1), and public documents that script the pretext (2).
+    High needs 5 points, medium 3, so org-wide weaknesses alone (at most 3) never make a group high."""
+    share = reachable / members if members else 0
+    points = (2 if share >= 0.8 else 1 if share >= 0.4 or reachable >= 5 else 0)
+    points += {"high": 2, "medium": 1}.get(spoofability or "", 0)
+    points += int(predictable_format)
+    points += 2 if doc_hits else 0
+    return ("high" if points >= 5 else "medium" if points >= 3 else "low"), points
 
 
 def _doc_signals(documents: list[dict]) -> dict[str, list[str]]:
@@ -86,15 +106,16 @@ def pretext_risks(state: dict) -> list[dict]:
             evidence.append(f"email spoofability is {sec['spoofability']} (DMARC {sec.get('dmarc', {}).get('policy') or 'missing'})")
         if fmt.get("pattern") and fmt.get("confidence", 0) >= 0.5:
             evidence.append(f"addresses follow a predictable format ({fmt.get('description')})")
-        relevant = {"IT / privileged access": ("password reset", "help desk procedure", "remote access / VPN",
-                                               "MFA / two-factor"),
-                    "Finance / payments": ("payment / purchasing process",)}.get(group, ())
-        for sig in relevant:
+        doc_hits = 0
+        for sig in GROUP_SIGNALS.get(group, ()):
             if sig in signals:
+                doc_hits += 1
                 evidence.append(f"public documents describe the {sig} ({', '.join(signals[sig][:2])}), "
                                 "which lets a caller sound like an insider")
+        level, points = likelihood(len(reachable), len(members), sec.get("spoofability"),
+                                   bool(fmt.get("pattern") and fmt.get("confidence", 0) >= 0.5), doc_hits)
         out.append({"group": group, "people": len(members), "reachable": len(reachable),
-                    "likelihood": "high" if len(evidence) >= 3 else "medium" if len(evidence) == 2 else "low",
+                    "likelihood": level, "score": points,
                     "scenario": scenario, "evidence": evidence, "defenses": defenses, "attack": techniques})
     order = {"high": 0, "medium": 1, "low": 2}
-    return sorted(out, key=lambda r: (order[r["likelihood"]], -r["reachable"]))
+    return sorted(out, key=lambda r: (order[r["likelihood"]], -r["score"], -r["reachable"]))

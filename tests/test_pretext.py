@@ -20,3 +20,14 @@ def test_pretext_risks_use_run_evidence():
 
 def test_no_people_no_pretexts():
     assert pretext_risks({"employees": []}) == []
+
+
+def test_likelihood_differs_by_group_not_just_org_wide_facts():
+    from osint.pretext import likelihood
+
+    # org-wide weaknesses alone (spoofable mail, guessable format) can't make a group high
+    assert likelihood(0, 0, "high", True, 0)[0] == "medium"
+    assert likelihood(1, 10, "medium", True, 0)[0] == "low"
+    assert likelihood(5, 13, "medium", True, 0)[0] == "medium"     # several reachable executives
+    assert likelihood(34, 34, "medium", True, 1)[0] == "high"      # everyone reachable + a scripted procedure
+    assert likelihood(2, 2, "low", False, 0)[0] == "low"

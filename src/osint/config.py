@@ -24,6 +24,7 @@ class Settings:
     request_delay: float = float(os.getenv("OSINT_REQUEST_DELAY", "1.0"))
     request_timeout: float = float(os.getenv("OSINT_REQUEST_TIMEOUT", "30"))
     max_page_chars: int = int(os.getenv("OSINT_MAX_PAGE_CHARS", "6000"))
+    max_profiles: int = int(os.getenv("OSINT_MAX_PROFILES", "20"))
     max_pdf_pages: int = int(os.getenv("OSINT_MAX_PDF_PAGES", "15"))
     embed_model: str = os.getenv("OSINT_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     rag_pdf_pages: int = int(os.getenv("OSINT_RAG_PDF_PAGES", "80"))

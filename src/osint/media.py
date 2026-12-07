@@ -108,7 +108,7 @@ def associate_media(html: str, base_url: str, names: list[str]) -> tuple[dict[st
     people = {n: t for n, t in people.items() if t}
     token_to_name = {t: n for n, t in people.items()}
     all_tokens = list(people.values())
-    result = {n: {"photo_url": None, "social_links": []} for n in names}
+    result = {n: {"photo_url": None, "social_links": [], "profile_url": None} for n in names}
     single = len(people) == 1
 
     # ---- photos: score every candidate image for every person
@@ -141,12 +141,25 @@ def associate_media(html: str, base_url: str, names: list[str]) -> tuple[dict[st
         used[src] = name
         result[name]["photo_url"] = src
 
-    # ---- social links
+    # ---- social links (and same-site profile links, used later for enrichment)
     org_socials, seen_org = [], set()
+    base_host = (urlparse(base_url).hostname or "").lower()
+    base_reg = ".".join(base_host.split(".")[-2:])
     for a in main.find_all("a", href=True):
-        url = urljoin(base_url, a["href"].strip())
+        url = urljoin(base_url, a["href"].strip()).split("#")[0]
         kind = classify_social(url)
         if not kind:
+            host = (urlparse(url).hostname or "").lower()
+            if not single and url.startswith("http") and (host == base_reg or host.endswith("." + base_reg)) \
+                    and url.rstrip("/") != base_url.rstrip("/"):
+                slug = _norm(urlparse(url).path)
+                text = a.get_text(" ")
+                for name, tk in people.items():
+                    if result[name]["profile_url"]:
+                        continue
+                    if (tk[1] in slug and tk[0] in slug) or (_mentions(text, tk) and len(_norm(text)) < 60):
+                        result[name]["profile_url"] = url
+                        break
             continue
         network, scope = kind
         owner = None

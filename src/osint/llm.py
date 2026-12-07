@@ -4,8 +4,9 @@ Groq's free tier allows ~8k tokens per minute *per model*. The recon graph runs 
 in parallel, so naive calls quickly hit HTTP 429 and lose pages. `invoke_structured` therefore:
   1. estimates the request size and waits for room in a per-model sliding-window token budget,
   2. on a 429, sleeps for the server's "try again in Xs" hint and retries,
-  3. falls back to the second model if the first keeps failing, and finally to optional
-     *reserve* models (separate Groq quotas, lower extraction quality) as a last resort,
+  3. falls back to the second model if the first keeps failing, then to optional *reserve*
+     models (separate Groq quotas, lower extraction quality), and finally to an optional local
+     model served by Ollama (no quota at all, slower) so a demo never stalls on quotas,
   4. records usage statistics (calls, estimated tokens, time spent waiting).
 """
 
@@ -33,6 +34,11 @@ SPILLOVER_AFTER = float(os.getenv("OSINT_SPILLOVER_SECONDS", "8"))  # use the fa
 # every main model would make us wait longer than RESERVE_AFTER seconds. Empty string disables.
 RESERVE_MODELS = [m.strip() for m in os.getenv("OSINT_RESERVE_MODELS", "openai/gpt-oss-safeguard-20b").split(",") if m.strip()]
 RESERVE_AFTER = float(os.getenv("OSINT_RESERVE_SECONDS", "30"))
+# Optional local model (Ollama), tried after every Groq model, e.g. OSINT_LOCAL_MODEL=qwen2.5:7b.
+# Needs Ollama running and `pip install langchain-ollama`; silently skipped otherwise.
+LOCAL_MODEL = os.getenv("OSINT_LOCAL_MODEL", "").strip()
+OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+LOCAL_PREFIX = "ollama:"
 EXPECTED_OUTPUT_TOKENS = 700
 # gpt-oss models "think" before answering; reasoning tokens count against Groq's limits.
 # "low" cut reasoning tokens ~95% on extraction tasks with identical results in testing.
@@ -43,8 +49,33 @@ class LLMError(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=1)
+def local_status() -> tuple[bool, str]:
+    """(usable, reason) for the optional Ollama model; checked once per process."""
+    if not LOCAL_MODEL:
+        return False, "not configured (set OSINT_LOCAL_MODEL)"
+    try:
+        import langchain_ollama  # noqa: F401
+    except ImportError:
+        return False, "langchain-ollama is not installed"
+    import requests
+
+    try:
+        tags = requests.get(f"{OLLAMA_URL}/api/tags", timeout=2).json().get("models", [])
+    except Exception:
+        return False, f"Ollama is not reachable at {OLLAMA_URL}"
+    names = {t.get("name", "") for t in tags} | {t.get("name", "").split(":")[0] for t in tags}
+    if LOCAL_MODEL not in names:
+        return False, f"model {LOCAL_MODEL!r} is not pulled (run: ollama pull {LOCAL_MODEL})"
+    return True, f"{LOCAL_MODEL} via Ollama"
+
+
 @lru_cache(maxsize=8)
-def _chat(model: str, max_retries: int = 2) -> ChatGroq:
+def _chat(model: str, max_retries: int = 2):
+    if model.startswith(LOCAL_PREFIX):
+        from langchain_ollama import ChatOllama
+
+        return ChatOllama(model=model[len(LOCAL_PREFIX):], base_url=OLLAMA_URL, temperature=0)
     require_keys()
     kw = {"reasoning_effort": REASONING_EFFORT} if "gpt-oss" in model and REASONING_EFFORT else {}
     return ChatGroq(model=model, temperature=0, max_retries=max_retries, timeout=90, **kw)
@@ -120,8 +151,9 @@ _budget_lock = threading.Lock()
 
 
 def _budget(model: str) -> TokenBudget:
-    with _budget_lock:
-        return _budgets.setdefault(model, TokenBudget(TOKENS_PER_MINUTE))
+    with _budget_lock:  # a local model has no rate limit
+        limit = 10**9 if model.startswith(LOCAL_PREFIX) else TOKENS_PER_MINUTE
+        return _budgets.setdefault(model, TokenBudget(limit))
 
 
 def estimate_tokens(text: str) -> int:
@@ -155,6 +187,7 @@ class Usage:
             self.spillovers = 0
             self.failures = 0
             self.cached = 0
+            self.local_calls = 0
 
     def add(self, **kw):
         with self.lock:
@@ -165,7 +198,8 @@ class Usage:
         return (f"LLM usage: {self.calls} calls, ~{self.tokens:,} tokens, {self.waited:.0f}s waiting for rate limits, "
                 f"{self.rate_limited} 429 retries, {self.spillovers} spillovers to the fallback model, "
                 f"{self.fallbacks} fallbacks, {self.failures} failures"
-                + (f", {self.cached} answers reused from the LLM cache" if self.cached else "") + ".")
+                + (f", {self.cached} answers reused from the LLM cache" if self.cached else "")
+                + (f", {self.local_calls} answered by the local model" if self.local_calls else "") + ".")
 
 
 USAGE = Usage()
@@ -209,11 +243,21 @@ def _cache_put(prompt: str, result: BaseModel) -> None:
         pass
 
 
+def agent_fallbacks() -> list[str]:
+    """Fallback chat models for the Q&A agent, in order: Groq fallback, then the local model if usable."""
+    out = [SETTINGS.fallback_model]
+    if local_status()[0]:
+        out.append(LOCAL_PREFIX + LOCAL_MODEL)
+    return out
+
+
 def _attempts() -> list[tuple[str, str]]:
     """(model, structured-output method) in the order to try them."""
     p, f = SETTINGS.primary_model, SETTINGS.fallback_model
     order = [(p, "function_calling"), (f, "function_calling"), (f, "json_schema")]
     order += [(m, "function_calling") for m in RESERVE_MODELS if m not in (p, f)]
+    if local_status()[0]:
+        order.append((LOCAL_PREFIX + LOCAL_MODEL, "json_schema"))
     return [(m, meth) for m, meth in order if m not in _exhausted]
 
 
@@ -223,6 +267,8 @@ def _plan(attempts: list[tuple[str, str]], est: int) -> tuple[list[tuple[str, st
     * If the first main model would wait > SPILLOVER_AFTER and the other main model has room, swap them.
     * If every main model would wait > RESERVE_AFTER and a reserve model has room, try it first.
     """
+    local = [a for a in attempts if a[0].startswith(LOCAL_PREFIX)]
+    attempts = [a for a in attempts if a not in local]
     main = [a for a in attempts if a[0] not in RESERVE_MODELS]
     reserve = [a for a in attempts if a[0] in RESERVE_MODELS]
     spilled = False
@@ -234,8 +280,8 @@ def _plan(attempts: list[tuple[str, str]], est: int) -> tuple[list[tuple[str, st
     if main and reserve and min(_budget(m).wait_time(est) for m, _ in main) > RESERVE_AFTER:
         free = [a for a in reserve if _budget(a[0]).wait_time(est) == 0]
         if free:
-            return free + main + [a for a in reserve if a not in free], True
-    return main + reserve, spilled
+            return free + main + [a for a in reserve if a not in free] + local, True
+    return main + reserve + local, spilled
 
 
 def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> T:
@@ -298,7 +344,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
             usage = getattr(out.get("raw"), "usage_metadata", None) or {}
             actual = usage.get("total_tokens") or est
             _budget(model).record(actual - est)
-            USAGE.add(calls=1, tokens=actual)
+            USAGE.add(calls=1, tokens=actual, local_calls=int(model.startswith(LOCAL_PREFIX)))
             if out.get("parsed") is None:
                 last_err = out.get("parsing_error") or LLMError("model returned no structured output")
                 break

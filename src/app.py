@@ -12,7 +12,7 @@ import streamlit as st
 
 from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
-from osint.llm import RESERVE_MODELS
+from osint.llm import RESERVE_MODELS, local_status
 from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
@@ -61,6 +61,8 @@ with st.sidebar:
     reserve = ", ".join(f"`{m}`" for m in RESERVE_MODELS)
     st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}`"
                 + (f" → reserve {reserve}" if reserve else "") + " (Groq)")
+    usable, why = local_status()
+    st.markdown("**Local fallback:** " + (f"🟢 {why}" if usable else f"⚪ {why}"))
     st.markdown("**LangSmith tracing:** " + ("🟢 on" if tracing_enabled() else "⚪ off"))
     runs = list_runs(SETTINGS.output_dir)
     if runs:

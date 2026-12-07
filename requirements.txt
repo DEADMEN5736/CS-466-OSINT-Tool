@@ -16,3 +16,5 @@ sentence-transformers>=3.0
 langchain-text-splitters>=0.3
 pytest>=8.0
 pandas>=2.0
+# optional: local fallback model via Ollama (set OSINT_LOCAL_MODEL)
+# langchain-ollama>=0.3

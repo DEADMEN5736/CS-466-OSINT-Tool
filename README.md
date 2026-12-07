@@ -104,6 +104,7 @@ Q&A agent (create_agent + tools + memory)
   - On **daily-quota** errors the model is marked exhausted and skipped for the rest of the run, with no waiting.
   - On malformed tool calls (HTTP 400) it moves to the fallback model, then to JSON-schema mode.
   - gpt-oss models run with `reasoning_effort=low`, which cut reasoning tokens by about 95% in testing.
+  - Optionally, a **local model** via Ollama (`OSINT_LOCAL_MODEL`) is the last fallback for both extraction and the Q&A agent, so a demo never stalls when every Groq quota is spent.
   - Identical prompts are answered from a 24-hour **LLM cache**, so a re-run of the same site spends almost no quota.
   - The report's Summary sheet shows LLM usage.
 - Missing API keys are reported up front.
@@ -201,6 +202,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_LLM_CACHE_HOURS` | `24` | Reuse a structured LLM answer when the exact same prompt (same schema, same page text) comes up again, as on a repeat run of the same target. Saves quota and rate-limit waits; 0 disables |
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
+| `OSINT_LOCAL_MODEL` | *(empty)* | Optional local model served by Ollama (e.g. `qwen2.5:7b`), tried after every Groq model, with no quota or rate limit. Needs Ollama running and `pip install langchain-ollama`; skipped (with the reason shown in the UI sidebar) otherwise. `OLLAMA_BASE_URL` defaults to `http://localhost:11434` |
 | `OSINT_RETENTION_DAYS` | `0` | Delete this tool's saved reports, run files and RAG indexes older than N days at the end of each run (data minimisation); 0 keeps everything |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 

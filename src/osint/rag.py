@@ -313,7 +313,7 @@ class ReconQA:
         )
         from langgraph.checkpoint.memory import InMemorySaver
 
-        from .llm import _chat
+        from .llm import _chat, agent_fallbacks
 
         self.store, self.meta = _load(index_dir)
         self.index_dir = Path(index_dir)
@@ -365,7 +365,7 @@ class ReconQA:
             checkpointer=InMemorySaver(),  # short-term memory: one thread per conversation
             middleware=[
                 # switch to the smaller model if the primary errors (rate limit, outage)
-                ModelFallbackMiddleware(_chat(SETTINGS.fallback_model)),
+                ModelFallbackMiddleware(*[_chat(m) for m in agent_fallbacks()]),
                 # compress older turns so follow-ups stay under Groq's per-request token cap
                 SummarizationMiddleware(_chat(SETTINGS.fallback_model), trigger=("tokens", 5000),
                                         keep=("messages", 8)),

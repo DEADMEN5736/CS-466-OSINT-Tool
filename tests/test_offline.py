@@ -391,6 +391,10 @@ def test_response_cache_serves_repeat_requests(tmp_path, monkeypatch):
 
 def test_response_cache_remembers_timeouts(tmp_path, monkeypatch):
     from osint.tools.crawler import FetchError
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler, "FETCH_RETRIES", 0)
 
     def timeout(url, requests, io):
         raise requests.Timeout("read timed out")
@@ -656,6 +660,10 @@ def test_name_headings_and_recall_retry(monkeypatch):
 
 def test_robots_txt_follows_rfc9309(tmp_path, monkeypatch):
     from osint.tools.crawler import FetchError
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler, "FETCH_RETRIES", 0)
 
     def robots(status=None, exc=None, body=""):
         def responder(url, requests, io):
@@ -871,3 +879,87 @@ def test_recall_gap_is_filled_from_cards_without_a_second_llm_call(monkeypatch):
     assert len(calls) == 1                                          # no retry call
     assert sorted(e.name for e in result.employees) == sorted(names)
     assert "5 more read from the page's cards (no extra LLM call)" in note and not errors
+
+
+def _html_response(url, requests, io, status=200, headers=None):
+    r = requests.Response()
+    r.status_code, r.url = status, url
+    r.headers["Content-Type"] = "text/html; charset=utf-8"
+    r.headers.update(headers or {})
+    body = io.BytesIO(b"<html><main>Jane Doe jdoe@x.edu</main></html>")
+
+    class Raw:
+        def read(self, n, decode_content=True):
+            return body.read(n)
+    r.raw = Raw()
+    return r
+
+
+def test_transient_page_errors_are_retried(tmp_path, monkeypatch):
+    from osint.tools import crawler
+
+    sleeps = []
+    monkeypatch.setattr(crawler.time, "sleep", sleeps.append)
+    monkeypatch.setattr(crawler, "FETCH_RETRIES", 1)
+    seen = []
+
+    def flaky(url, requests, io):
+        seen.append(url)
+        if len(seen) == 1:
+            return _html_response(url, requests, io, 503, {"Retry-After": "7"})
+        return _html_response(url, requests, io)
+
+    f, calls = _fake_fetcher(tmp_path, monkeypatch, flaky)
+    page = f.fetch_page("https://www.x.edu/staff")
+    assert "Jane Doe" in page.text and len(calls) == 2
+    assert 7.0 in sleeps  # honored Retry-After
+
+
+def test_page_gives_up_after_retries(tmp_path, monkeypatch):
+    import requests as rq
+
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler, "FETCH_RETRIES", 1)
+
+    def dead(url, requests, io):
+        raise rq.Timeout("slow")
+
+    f, calls = _fake_fetcher(tmp_path, monkeypatch, dead)
+    with pytest.raises(crawler.FetchError):
+        f.fetch_page("https://www.x.edu/staff")
+    assert len(calls) == 2
+
+
+def test_robots_timeout_is_retried_before_blocking_the_site(tmp_path, monkeypatch):
+    import requests as rq
+
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    f, calls = _fake_fetcher(tmp_path, monkeypatch, None)
+    del f._robots["https://www.x.edu"]
+    tries = []
+
+    def get(url, **kw):
+        tries.append(url)
+        if len(tries) < 3:
+            raise rq.ConnectionError("reset")
+        r = rq.Response()
+        r.status_code, r._content = 200, b"User-agent: *\nDisallow: /private\n"
+        return r
+
+    monkeypatch.setattr(f.session, "get", get)
+    assert f.robots_allows("https://www.x.edu/staff")
+    assert not f.robots_allows("https://www.x.edu/private/x")
+    assert len(tries) == 3
+
+
+def test_crawler_retry_after_header():
+    from osint.tools.crawler import _retry_after
+
+    assert _retry_after("5", 2) == 5
+    assert _retry_after("9999", 2) == 30
+    assert _retry_after("Wed, 21 Oct 2026 07:28:00 GMT", 2) == 2
+    assert _retry_after(None, 4) == 4

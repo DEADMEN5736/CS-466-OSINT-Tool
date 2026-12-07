@@ -51,6 +51,18 @@ SKIP_RE = re.compile(r"\.(jpg|jpeg|png|gif|svg|webp|css|js|ico|zip|mp4|mp3|mov|d
 
 CACHE_HOURS = float(os.getenv("OSINT_CACHE_HOURS", "24"))   # 0 disables the cache
 FAILURE_CACHE_HOURS = 1.0                                    # remember slow/broken URLs briefly
+FETCH_RETRIES = max(0, int(os.getenv("OSINT_FETCH_RETRIES", "1")))  # extra tries for transient errors
+ROBOTS_RETRIES = max(2, FETCH_RETRIES)  # robots.txt gates the whole site, so it gets more chances
+RETRY_STATUS = {429, 502, 503, 504}
+MAX_RETRY_WAIT = 30.0
+
+
+def _retry_after(value: str | None, default: float) -> float:
+    """Seconds from a Retry-After header (seconds form only), capped at MAX_RETRY_WAIT."""
+    try:
+        return min(MAX_RETRY_WAIT, max(0.0, float(value)))
+    except (TypeError, ValueError):
+        return default
 
 
 class ResponseCache:
@@ -214,6 +226,34 @@ class ScopedFetcher:
         self.requests_made = 0
         self.cache = ResponseCache(SETTINGS.output_dir / "cache", CACHE_HOURS)
 
+    # -- transient failures --
+    def _get_retrying(self, url: str, retries: int, **kwargs) -> requests.Response:
+        """GET with a few retries for timeouts, dropped connections and 429/502/503/504.
+
+        One slow moment on the target should not cost a page, or (for robots.txt) the whole site.
+        Waits 2 s, 4 s, ... or the server's Retry-After (capped), and goes through the rate limiter."""
+        attempt = 0
+        while True:
+            self._throttle()
+            try:
+                r = self.session.get(url, **kwargs)
+            except (requests.Timeout, requests.ConnectionError) as e:
+                if attempt >= retries:
+                    raise
+                AUDIT.record("target", url, "retry", type(e).__name__)
+                wait = 2.0 * (attempt + 1)
+            else:
+                if r.status_code not in RETRY_STATUS or attempt >= retries:
+                    return r
+                AUDIT.record("target", url, "retry", f"HTTP {r.status_code}")
+                wait = _retry_after(r.headers.get("Retry-After"), 2.0 * (attempt + 1))
+                try:
+                    r.close()
+                except Exception:
+                    pass
+            attempt += 1
+            time.sleep(wait)
+
     # -- politeness --
     def _throttle(self) -> None:
         with self._lock:
@@ -231,8 +271,7 @@ class ScopedFetcher:
             # error -> robots.txt is *unreachable*, and the crawler MUST assume complete disallow.
             rp = urllib.robotparser.RobotFileParser()
             try:
-                self._throttle()
-                r = self.session.get(root + "/robots.txt", timeout=SETTINGS.request_timeout)
+                r = self._get_retrying(root + "/robots.txt", ROBOTS_RETRIES, timeout=SETTINGS.request_timeout)
                 AUDIT.record("target", root + "/robots.txt", f"HTTP {r.status_code}", "robots.txt")
                 if r.status_code >= 500:
                     rp.disallow_all = True
@@ -276,9 +315,9 @@ class ScopedFetcher:
             if meta.get("error"):
                 raise FetchError(f"{meta['error']} (cached failure)")
             return _cached_response(meta, body)
-        self._throttle()
         try:
-            r = self.session.get(url, timeout=timeout or SETTINGS.request_timeout, stream=True, allow_redirects=True)
+            r = self._get_retrying(url, FETCH_RETRIES, timeout=timeout or SETTINGS.request_timeout,
+                                   stream=True, allow_redirects=True)
             r.raise_for_status()
         except requests.RequestException as e:
             status = getattr(getattr(e, "response", None), "status_code", None)

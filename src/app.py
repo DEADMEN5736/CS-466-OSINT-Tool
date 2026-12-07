@@ -11,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from osint.config import SETTINGS, run_config, tracing_enabled
+from osint.export import list_runs, load_run, write_report
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
 
@@ -47,6 +48,15 @@ with st.sidebar:
     st.divider()
     st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}` (Groq)")
     st.markdown("**LangSmith tracing:** " + ("🟢 on" if tracing_enabled() else "⚪ off"))
+    runs = list_runs(SETTINGS.output_dir)
+    if runs:
+        with st.expander("📂 Load a previous run (no API calls)"):
+            pick = st.selectbox("Saved runs", [r["path"] for r in runs],
+                                format_func=lambda p: next(f"{r['target']} — {r['saved_at']} ({r['people']} people)"
+                                                           for r in runs if r["path"] == p))
+            if st.button("Load run", use_container_width=True):
+                st.session_state["result"] = load_run(pick)
+                st.session_state["replayed"] = pick
 
 # ----------------------------------------------------------------------------- run
 if run:
@@ -72,6 +82,7 @@ if run:
         status.update(label="Done" if ok else "Stopped", state="complete" if ok else "error")
     final.pop("corpus", None)  # raw page text is large; it lives in the RAG index now
     st.session_state["result"] = final
+    st.session_state.pop("replayed", None)
     if final.get("index_path"):
         st.session_state["index_choice"] = final["index_path"]
 
@@ -99,7 +110,11 @@ with report_tab:
         st.markdown(f"**Website:** {t.get('website')} · **Scope:** `*.{result.get('scope_domain')}` · "
                     f"**Email format:** {s.get('email_format') or 'not determined'}")
 
+        if st.session_state.get("replayed"):
+            st.info(f"Replaying saved run from {result.get('saved_at', '')} — no API calls were made.")
         report = Path(result["report_path"])
+        if not report.exists():  # e.g. output folder cleaned: rebuild the workbook from the saved state
+            write_report(result, report)
         st.download_button("⬇️ Download Excel report", report.read_bytes(), file_name=report.name,
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            type="primary")

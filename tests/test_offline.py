@@ -301,3 +301,16 @@ def test_daily_limit_and_bad_tool_call_skip_without_waiting(monkeypatch):
     calls.clear()
     llm.invoke_structured(TargetCompany, "y")                    # exhausted model is skipped entirely
     assert all(m != llm.SETTINGS.primary_model for m, _ in calls)
+
+
+def test_save_and_load_run_roundtrip(tmp_path):
+    from osint.export import list_runs, load_run, save_run
+
+    state = {"target": {"name": "X Corp"}, "employees": [{"name": "Jane Doe"}], "corpus": [{"text": "big"}],
+             "report_path": str(tmp_path / "osint_x.xlsx")}
+    save_run(state, tmp_path / "osint_x_1.json")
+    runs = list_runs(tmp_path)
+    assert runs[0]["target"] == "X Corp" and runs[0]["people"] == 1
+    loaded = load_run(runs[0]["path"])
+    assert "corpus" not in loaded and loaded["employees"][0]["name"] == "Jane Doe"
+    assert any("missing" in e for e in loaded["errors"])   # xlsx does not exist in tmp dir

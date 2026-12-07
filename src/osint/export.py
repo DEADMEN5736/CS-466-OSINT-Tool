@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -153,3 +154,37 @@ def write_report(state: dict, path: Path) -> Path:
 
     wb.save(path)
     return path
+
+
+# ----------------------------------------------------------------------------- run persistence
+
+_SKIP_KEYS = {"corpus"}  # raw page text lives in the RAG index; keep run files small
+
+
+def save_run(state: dict, path: Path) -> Path:
+    """Write the final graph state as JSON (for replay in the UI)."""
+    path = Path(path)
+    data = {k: v for k, v in state.items() if k not in _SKIP_KEYS}
+    data["saved_at"] = datetime.now().isoformat(timespec="seconds")
+    path.write_text(json.dumps(data, indent=1, default=str, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def list_runs(output_dir: Path) -> list[dict]:
+    """Saved runs, newest first: [{path, target, saved_at, people}]."""
+    runs = []
+    for f in Path(output_dir).glob("osint_*.json"):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        runs.append({"path": str(f), "target": (d.get("target") or {}).get("name", f.stem),
+                     "saved_at": d.get("saved_at", ""), "people": len(d.get("employees", []))})
+    return sorted(runs, key=lambda r: r["saved_at"], reverse=True)
+
+
+def load_run(path: Path) -> dict:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not Path(data.get("report_path", "")).exists():
+        data["errors"] = list(data.get("errors", [])) + ["Excel file for this run is missing; regenerate it below."]
+    return data

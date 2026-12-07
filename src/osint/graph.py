@@ -35,7 +35,7 @@ from langgraph.graph import END, START, StateGraph
 
 from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
-from .export import write_report
+from .export import save_run, write_report
 from .llm import USAGE, invoke_structured
 from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
@@ -600,8 +600,13 @@ def export(state: ReconState) -> dict:
         write_report({**state, "llm_usage": USAGE.describe()}, path)
     except Exception as e:
         return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
-    return {"report_path": str(path), "llm_usage": USAGE.describe(),
-            "log": [USAGE.describe(), f"Report written to {path}"]}
+    result = {"report_path": str(path), "llm_usage": USAGE.describe()}
+    try:  # full results as JSON so a run can be replayed in the UI without any API calls
+        save_run({**state, **result}, path.with_suffix(".json"))
+    except Exception as e:
+        return {**result, "errors": [f"Could not save run JSON: {e}"],
+                "log": [USAGE.describe(), f"Report written to {path}"]}
+    return {**result, "log": [USAGE.describe(), f"Report written to {path} (+ .json for replay)"]}
 
 
 def fail(state: ReconState) -> dict:

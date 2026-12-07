@@ -181,12 +181,12 @@ src/
   app.py              Streamlit UI
   main.py             CLI (run recon)
   ask.py              CLI (Q&A over a saved index)
+  eval_rag.py         Retrieval evaluation (recall@k, MRR) against eval/*.json question sets
   osint/
     graph.py          LangGraph workflow (nodes, routing, state)
     models.py         Pydantic structured-output models
     llm.py            Groq LLMs with fallback
     rag.py            Chunking, contextual headers, embeddings, Chroma + BM25 hybrid search, Q&A agent
-  eval_rag.py         Retrieval evaluation (recall@k, MRR) against eval/*.json question sets
     analysis.py       Hallucination guard, contact attribution, email-format inference
     guard.py          Prompt-injection fencing and detection for scraped text
     media.py          Photo / social-link / profile-link association

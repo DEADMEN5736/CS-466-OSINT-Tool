@@ -128,6 +128,10 @@ def in_scope(url: str, scope_domain: str) -> bool:
         return False
     if p.scheme not in ("http", "https") or not p.hostname:
         return False
+    # Userinfo or a backslash in the authority is where URL parsers disagree: Python/requests read
+    # 'https://evil.com\@x.edu/' as host x.edu, browsers as evil.com. Never treat those as in scope.
+    if "@" in p.netloc or "\\" in url.split("?", 1)[0].split("#", 1)[0] or any(c.isspace() for c in p.netloc):
+        return False
     host = p.hostname.lower()
     return host == scope_domain or host.endswith("." + scope_domain)
 

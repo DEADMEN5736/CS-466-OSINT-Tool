@@ -37,6 +37,11 @@ def test_in_scope():
     assert in_scope("https://bradley.edu/", "bradley.edu")
     assert not in_scope("https://bradley.edu.evil.com/", "bradley.edu")
     assert not in_scope("https://notbradley.edu/", "bradley.edu")
+    # parser-differential tricks: browsers send these to evil.com
+    assert not in_scope("https://evil.com\\@bradley.edu/", "bradley.edu")
+    assert not in_scope("https://user@bradley.edu/", "bradley.edu")
+    assert not in_scope("https://bradley.edu@evil.com/", "bradley.edu")
+    assert in_scope("https://www.bradley.edu/a?next=x@y", "bradley.edu")       # '@' in the query is fine
     assert not in_scope("mailto:a@bradley.edu", "bradley.edu")
 
 

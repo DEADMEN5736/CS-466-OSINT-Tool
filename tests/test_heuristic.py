@@ -178,3 +178,12 @@ def test_titles_from_nested_name_tags_and_comma_lists():
     assert got["Kenneth Adams"]["title"] == "Chief Strategy Officer, Foxhole Technology"
     assert got["Kenneth Adams"]["affiliation"] == "affiliate"
     assert got["Grant Yost"]["title"].startswith("Chief Information Security Officer")
+
+
+def test_center_room_numbers_are_locations_not_titles():
+    html = """<main><h2>IT Staff</h2><div><h3>Harmon Channels</h3>
+    <p>Business and Engineering Convergence Center 4278</p><p>Audio Visual Technician</p></div></main>"""
+    p = heuristic.people_from_cards(html)[0]
+    assert p["title"] == "Audio Visual Technician"
+    assert p["location"] == "Business and Engineering Convergence Center 4278"
+    assert not heuristic.LOCATION.search("Director, Center for Cybersecurity")

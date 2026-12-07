@@ -34,6 +34,7 @@ AFFILIATE_SECTION = re.compile(r"\b(advis\w*|board|council|trustee\w*|emerit\w*|
 HEADS = ["h2", "h3", "h4", "h5", "h6", "strong", "b"]
 SECTION = {"h1", "h2", "h3", "h4"}
 LOCATION = re.compile(r"\b(hall|room|building|bldg|suite|floor|library)\b.*\d|"
+                      r"\b(center|centre|complex|annex|pavilion|house)\s+\d+[A-Z]?$|"  # "... Convergence Center 4278"
                       r"^[A-Z][a-z]+(?: [A-Z][a-z]+)*, [A-Z]{2}$", re.I)
 CARD_CHARS = 400
 # Words that make a capitalized two-word string a job title, not a name ("Java Developer",

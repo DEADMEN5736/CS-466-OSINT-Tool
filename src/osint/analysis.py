@@ -220,6 +220,28 @@ def baseline_findings(state: dict) -> list[dict]:
             "recommendation": "Publish role mailboxes/phone lines instead of personal ones where possible; "
                               "vishing and phishing awareness training for listed staff.",
         })
+    from .doc_meta import summarize_metadata
+
+    meta = summarize_metadata(state.get("documents", []))
+    if meta["usernames"] or meta["authors"]:
+        out.append({
+            "title": "Document metadata reveals author names / account names",
+            "severity": "medium" if meta["usernames"] else "low", "category": "document exposure",
+            "source": "automated check",
+            "evidence": "; ".join(filter(None, [
+                f"account-style authors: {', '.join(meta['usernames'])}" if meta["usernames"] else "",
+                f"named authors: {', '.join(meta['authors'])}" if meta["authors"] else ""])),
+            "recommendation": "Strip metadata (Author, Last Modified By) before publishing documents, e.g. "
+                              "Word 'Inspect Document' or an automated PDF sanitizer in the CMS upload step.",
+        })
+    if meta["software"]:
+        out.append({
+            "title": "Document metadata reveals internal software versions",
+            "severity": "low", "category": "infrastructure", "source": "automated check",
+            "evidence": ", ".join(meta["software"]),
+            "recommendation": "Strip Creator/Producer metadata; keep office software patched since versions "
+                              "help attackers craft malicious-document lures.",
+        })
     for d in state.get("documents", []):
         if d.get("sensitivity") == "high":
             out.append({

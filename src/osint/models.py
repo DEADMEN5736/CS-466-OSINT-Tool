@@ -171,3 +171,4 @@ class DocumentRecord(DocumentAnalysis):
     url: str
     file_type: str = "html"
     pages_read: int | None = None
+    metadata: dict = Field(default_factory=dict)  # PDF author / creator software / dates

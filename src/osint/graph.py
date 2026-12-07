@@ -37,6 +37,7 @@ from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
 from .llm import USAGE, invoke_structured
+from .doc_meta import pdf_metadata
 from .enrich import extract_profile_contacts, merge_people
 from .media import associate_media
 from .rag import RagError, build_index as rag_build_index
@@ -458,8 +459,9 @@ def analyze_documents(state: ReconState) -> dict:
     for url in state.get("doc_urls", []):
         try:
             page = fetcher.fetch_page(url)
-            pages_read = None
+            pages_read, meta = None, {}
             if page.content_type == "pdf":
+                meta = pdf_metadata(page.raw)
                 # read more pages for the RAG index than we send to the LLM summarizer
                 text, pages_read = pdf_to_text(page.raw, SETTINGS.rag_pdf_pages)
             else:
@@ -480,7 +482,7 @@ def analyze_documents(state: ReconState) -> dict:
             visited.append({"url": url, "purpose": "document", "status": "llm error", "found": 0})
             continue
         docs.append(DocumentRecord(**result.model_dump(), url=page.url, file_type=page.content_type,
-                                   pages_read=pages_read).model_dump())
+                                   pages_read=pages_read, metadata=meta).model_dump())
         visited.append({"url": page.url, "purpose": "document", "status": "ok", "found": 1})
     relevant = [d for d in docs if d["doc_type"] != "other"]
     for d in docs:  # give indexed documents their real titles

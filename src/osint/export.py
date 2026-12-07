@@ -142,11 +142,15 @@ def write_report(state: dict, path: Path) -> Path:
            [16, 60, 60])
 
     _sheet(wb, "Documents",
-           ["Title", "Type", "Sensitivity", "Summary", "Security-relevant items", "File", "Pages read", "URL"],
+           ["Title", "Type", "Sensitivity", "Summary", "Security-relevant items", "File", "Pages read",
+            "Author (metadata)", "Software (metadata)", "Created", "URL"],
            [[d.get("title"), d.get("doc_type"), d.get("sensitivity"), d.get("summary"),
              "\n".join(f"• {i}" for i in d.get("security_relevant_items", [])),
-             d.get("file_type"), d.get("pages_read"), d.get("url")] for d in docs],
-           [30, 18, 12, 50, 70, 8, 10, 60])
+             d.get("file_type"), d.get("pages_read"), (d.get("metadata") or {}).get("author"),
+             " / ".join(dict.fromkeys(filter(None, [(d.get("metadata") or {}).get("creator"),
+                                                     (d.get("metadata") or {}).get("producer")]))),
+             (d.get("metadata") or {}).get("created"), d.get("url")] for d in docs],
+           [30, 18, 12, 50, 70, 8, 10, 22, 28, 16, 60])
 
     _sheet(wb, "Crawl Log", ["URL", "Purpose", "Status", "Items found"],
            [[p["url"], p["purpose"], p["status"], p["found"]] for p in state.get("pages_visited", [])],

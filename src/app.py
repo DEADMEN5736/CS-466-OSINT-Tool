@@ -162,6 +162,11 @@ with report_tab:
                 with st.expander(f"{d['title']} — {d['doc_type']} (sensitivity: {d['sensitivity']})"):
                     st.write(d["summary"])
                     st.markdown("\n".join(f"- {i}" for i in d.get("security_relevant_items", [])))
+                    md = d.get("metadata") or {}
+                    if any(md.values()):
+                        st.caption("Metadata — author: {} · software: {} · created: {}".format(
+                            md.get("author") or "–", md.get("creator") or md.get("producer") or "–",
+                            md.get("created") or "–"))
                     st.caption(d["url"])
         with tabs[4]:
             if not sec:

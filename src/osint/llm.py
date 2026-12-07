@@ -27,6 +27,7 @@ from .config import SETTINGS, require_keys
 T = TypeVar("T", bound=BaseModel)
 
 TOKENS_PER_MINUTE = int(os.getenv("OSINT_TPM", "7000"))  # stay a little under Groq's 8k free-tier cap
+SPILLOVER_AFTER = float(os.getenv("OSINT_SPILLOVER_SECONDS", "8"))  # use the fallback model rather than wait longer
 EXPECTED_OUTPUT_TOKENS = 700
 
 
@@ -56,6 +57,22 @@ class TokenBudget:
         self.per_minute = per_minute
         self.events: deque[tuple[float, int]] = deque()
         self.lock = threading.Lock()
+
+    def wait_time(self, tokens: int) -> float:
+        """Seconds until `tokens` would fit, without reserving anything."""
+        tokens = min(tokens, self.per_minute)
+        with self.lock:
+            now = time.monotonic()
+            live = [(t, n) for t, n in self.events if now - t < 60]
+            used = sum(n for _, n in live)
+            if used + tokens <= self.per_minute or not live:
+                return 0.0
+            # drop oldest events until enough budget frees up
+            for t, n in live:
+                used -= n
+                if used + tokens <= self.per_minute:
+                    return max(0.0, 60 - (now - t))
+            return 60.0
 
     def acquire(self, tokens: int) -> float:
         """Block until `tokens` fit in the window; returns seconds waited."""
@@ -112,6 +129,7 @@ class Usage:
             self.waited = 0.0
             self.rate_limited = 0
             self.fallbacks = 0
+            self.spillovers = 0
             self.failures = 0
 
     def add(self, **kw):
@@ -121,7 +139,8 @@ class Usage:
 
     def describe(self) -> str:
         return (f"LLM usage: {self.calls} calls, ~{self.tokens:,} tokens, {self.waited:.0f}s waiting for rate limits, "
-                f"{self.rate_limited} 429 retries, {self.fallbacks} fallbacks, {self.failures} failures.")
+                f"{self.rate_limited} 429 retries, {self.spillovers} spillovers to the fallback model, "
+                f"{self.fallbacks} fallbacks, {self.failures} failures.")
 
 
 USAGE = Usage()
@@ -133,7 +152,13 @@ def invoke_structured(schema: type[T], prompt: str, attempts_per_model: int = 3)
 
     est = estimate_tokens(prompt)
     last_err: Exception | None = None
-    for i, model in enumerate((SETTINGS.primary_model, SETTINGS.fallback_model)):
+    order = [SETTINGS.primary_model, SETTINGS.fallback_model]
+    # Spillover: each Groq model has its own token budget. If the primary would make us wait
+    # but the fallback has room right now, use the fallback instead of idling.
+    if (_budget(order[0]).wait_time(est) > SPILLOVER_AFTER and _budget(order[1]).wait_time(est) == 0):
+        order.reverse()
+        USAGE.add(spillovers=1)
+    for i, model in enumerate(order):
         if i:
             USAGE.add(fallbacks=1)
         runnable = _chat(model, 0).with_structured_output(schema, method="function_calling")

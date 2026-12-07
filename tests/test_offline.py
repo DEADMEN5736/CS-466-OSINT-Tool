@@ -124,10 +124,11 @@ def test_validate_input_rejects_unauthorized_and_bad_input():
 
 
 def test_routing():
-    assert route_after_geocode({"target": {"website": "https://x.com"}}) == "discover"
+    assert route_after_geocode({"target": {"website": "https://x.com"}}) == "infra_recon"
     assert route_after_geocode({"location": {}, "company_name": None}) == "fail"
     assert route_after_geocode({"location": {"lat": 1}, "company_name": None}) == "resolve_target"
     assert route_after_resolve({"target": {"website": None}}) == "fail"
+    assert route_after_resolve({"target": {"website": "https://x.com"}}) == "infra_recon"
     assert route_after_discover({"people_urls": [], "doc_urls": []}) == "summarize"
     assert route_after_discover({"people_urls": ["a"], "doc_urls": []}) == ["extract_people", "analyze_documents"]
 
@@ -163,3 +164,74 @@ def test_chunk_corpus_metadata_and_dedup():
     assert {d.metadata["source"] for d in docs} == {"https://x.edu/handbook.pdf"}
     assert all(len(d.page_content) <= 1000 for d in docs)
     assert docs[0].metadata["title"] == "Handbook"
+
+
+# ---------- rate limiting ----------
+
+def test_retry_after_parsing():
+    from osint.llm import retry_after_seconds
+
+    assert retry_after_seconds("Please try again in 7.66s. Need more") == 7.66
+    assert retry_after_seconds("Please try again in 1m2.5s") == 62.5
+    assert retry_after_seconds("Please try again in 450ms") == 0.45
+    assert retry_after_seconds("no hint here") == 10.0
+
+
+def test_token_budget_waits_when_full(monkeypatch):
+    from osint import llm
+
+    clock = {"t": 1000.0}
+    slept = []
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock["t"])
+
+    def fake_sleep(s):
+        slept.append(s)
+        clock["t"] += s
+
+    monkeypatch.setattr(llm.time, "sleep", fake_sleep)
+    b = llm.TokenBudget(1000)
+    assert b.acquire(600) == 0
+    assert b.acquire(300) == 0           # 900 <= 1000, fits
+    waited = b.acquire(300)              # 1200 > 1000 -> must wait for the window to roll
+    assert waited > 59 and slept
+
+
+def test_token_budget_wait_time(monkeypatch):
+    from osint import llm
+
+    clock = {"t": 500.0}
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock["t"])
+    b = llm.TokenBudget(1000)
+    assert b.wait_time(400) == 0
+    b.acquire(800)
+    clock["t"] += 20
+    assert 39 < b.wait_time(400) <= 40      # the 800-token event expires 60 s after it was recorded
+    assert b.wait_time(100) == 0
+
+
+def test_spillover_uses_fallback_when_primary_is_busy(monkeypatch):
+    from osint import llm
+
+    calls = []
+
+    class FakeRunnable:
+        def __init__(self, model):
+            self.model = model
+
+        def invoke(self, prompt):
+            calls.append(self.model)
+            return TargetCompany(name="X")
+
+    class FakeChat:
+        def __init__(self, model):
+            self.model = model
+
+        def with_structured_output(self, *a, **k):
+            return FakeRunnable(self.model)
+
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: FakeChat(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    primary = llm._budget(llm.SETTINGS.primary_model)
+    primary.events.append((llm.time.monotonic(), primary.per_minute))  # primary is full
+    assert llm.invoke_structured(TargetCompany, "hello").name == "X"
+    assert calls == [llm.SETTINGS.fallback_model]

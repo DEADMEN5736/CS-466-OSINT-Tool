@@ -89,7 +89,7 @@ from .tools.dns_recon import DNSLookupError, email_security
 from .guard import UNTRUSTED_NOTE, fence, scan
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
-from .tools import wayback
+from .tools import identities, wayback
 from .tools.search import SearchError, web_search
 
 
@@ -762,6 +762,15 @@ def enrich_profiles(state: ReconState) -> dict:
     return {"employees": updates, "pages_visited": visited, "errors": errors, "corpus": corpus, "log": log}
 
 
+def identity_lookup(state: ReconState) -> dict:
+    """ORCID iDs and Gravatar profiles for staff already found on the site (tools/identities.py)."""
+    if not (identities.ORCID_ON or identities.GRAVATAR_ON):
+        return {"log": ["Identity lookups disabled (OSINT_ORCID=0, OSINT_GRAVATAR=0)."]}
+    scope = state.get("crawl_scope") or state["scope_domain"]
+    updates, log, errors = identities.lookup(state.get("employees", []), state["target"]["name"], scope)
+    return {"employees": updates, "errors": errors, "log": log or ["Identity lookups: no staff to check."]}
+
+
 DOC_PROMPT = """You are reviewing a document published by {org} as part of an authorized penetration test /
 OSINT assessment. Summarize it and list concrete facts that an attacker could use (help-desk procedures,
 password/MFA rules, physical access and badges, VPN/remote access, software and vendors in use, approval
@@ -1065,7 +1074,7 @@ def build_graph():
     g = StateGraph(ReconState)
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
                      ("infra_recon", infra_recon), ("archive_recon", archive_recon), ("discover", discover), ("extract_people", extract_people),
-                     ("enrich_profiles", enrich_profiles),
+                     ("enrich_profiles", enrich_profiles), ("identity_lookup", identity_lookup),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
                      ("build_index", build_index), ("export", export), ("fail", fail)]:
         g.add_node(name, _timed(name, fn))
@@ -1077,7 +1086,8 @@ def build_graph():
     g.add_edge("archive_recon", "discover")
     g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
     g.add_edge("extract_people", "enrich_profiles")
-    g.add_edge(["enrich_profiles", "analyze_documents"], "summarize")  # join: waits for both branches
+    g.add_edge("enrich_profiles", "identity_lookup")
+    g.add_edge(["identity_lookup", "analyze_documents"], "summarize")  # join: waits for both branches
     g.add_edge("summarize", "build_index")
     g.add_edge("build_index", "export")
     g.add_edge("export", END)

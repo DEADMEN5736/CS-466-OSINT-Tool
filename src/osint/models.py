@@ -162,6 +162,7 @@ class ReconSummary(BaseModel):
 class EmployeeRecord(Employee):
     source_url: str
     photo_url: str | None = None
+    photo_source: str | None = None  # None = the client's own site; "gravatar" = the person's Gravatar
     social_links: list[str] = Field(default_factory=list)
     profile_url: str | None = None
     enriched_from: str | None = None

@@ -103,7 +103,10 @@ def render_gallery(people: list[dict], per_row: int = 6) -> None:
     if not with_photo:
         st.info("No photos were found for these people.")
         return
-    st.caption(f"{len(with_photo)} of {len(people)} people have a photo on the target's site.")
+    grav = sum(1 for p in with_photo if p.get("photo_source") == "gravatar")
+    st.caption(f"{len(with_photo)} of {len(people)} people have a photo"
+               + (f" ({len(with_photo) - grav} on the target's site, {grav} from their Gravatar)." if grav
+                  else " on the target's site."))
     for start in range(0, len(with_photo), per_row):
         cols = st.columns(per_row)
         for col, p in zip(cols, with_photo[start:start + per_row]):

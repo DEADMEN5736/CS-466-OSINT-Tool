@@ -28,3 +28,12 @@ def _no_web_archive(monkeypatch):
     from osint.tools import wayback
 
     monkeypatch.setattr(wayback, "CHECK_LIMIT", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_identity_lookups(monkeypatch):
+    """No ORCID/Gravatar calls from tests; tests/test_identities.py drives the module with fakes."""
+    from osint.tools import identities
+
+    monkeypatch.setattr(identities, "ORCID_ON", False)
+    monkeypatch.setattr(identities, "GRAVATAR_ON", False)

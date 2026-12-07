@@ -17,6 +17,12 @@ from .attack import coverage, label as attack_label, map_finding
 from .analysis import exposure_score, high_value_targets, target_category
 
 
+def _photo(e: dict) -> str | None:
+    """Photo URL, marked when it came from the person's Gravatar rather than the client's site."""
+    url = e.get("photo_url")
+    return f"{url} (Gravatar)" if url and e.get("photo_source") == "gravatar" else url
+
+
 def _target(e: dict) -> str | None:
     if e.get("affiliation", "employee") != "employee":
         return None
@@ -170,7 +176,7 @@ def write_report(state: dict, path: Path) -> Path:
             "Source URL"],
            [[e.get("name"), e.get("affiliation", "employee"), level, score, ", ".join(reasons), _target(e),
              e.get("title"), e.get("department"), e.get("email"), e.get("email_inferred"), e.get("phone"),
-             e.get("location"), e.get("photo_url"), "\n".join(e.get("social_links") or []), e.get("source_url")]
+             e.get("location"), _photo(e), "\n".join(e.get("social_links") or []), e.get("source_url")]
             for e, score, level, reasons in sorted(
                 scored, key=lambda x: (x[0].get("affiliation", "employee") != "employee", -x[1], x[0]["name"]))],
            [26, 12, 10, 10, 40, 22, 32, 28, 30, 30, 18, 22, 45, 45, 60])

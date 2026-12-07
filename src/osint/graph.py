@@ -41,6 +41,7 @@ from .export import save_run, write_report
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
 from .docx_report import write_docx
+from .prefilter import focus_document_text, focus_people_text
 from .pretext import pretext_risks
 from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
@@ -551,7 +552,7 @@ def extract_people(state: ReconState) -> dict:
         used = True
         injections += [{"url": page.url, "snippet": s} for s in scan(page.text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
-        text = page.text[: SETTINGS.max_page_chars]
+        text = focus_people_text(page.text, SETTINGS.max_page_chars)  # people-dense parts first
         try:
             result: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
                 org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE))
@@ -727,7 +728,8 @@ def analyze_documents(state: ReconState) -> dict:
         injections += [{"url": page.url, "snippet": s} for s in scan(text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "document", "text": text})
         try:
-            prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(text[: SETTINGS.max_page_chars], "document"),
+            focused = focus_document_text(text, SETTINGS.max_page_chars)  # skip cover pages and TOCs
+            prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(focused, "document"),
                                        note=UNTRUSTED_NOTE)
             result: DocumentAnalysis = invoke_structured(DocumentAnalysis, prompt)
         except Exception as e:

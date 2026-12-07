@@ -86,6 +86,7 @@ class ReconState(TypedDict, total=False):
     # inputs
     address: str
     company_name: str | None
+    website: str | None  # in-scope site from the engagement letter; skips target guessing
     authorized: bool
     max_pages: int
     # geocode / target
@@ -166,6 +167,12 @@ def validate_input(state: ReconState) -> dict:
         problems.append("Please enter a physical street address, not a URL.")
     if company and len(company) > 120:
         problems.append("Company name is too long.")
+    website = (state.get("website") or "").strip() or None
+    if website:
+        website = TargetCompany.normalize_website(website)
+        host = urlparse(website).hostname or ""
+        if "." not in host or len(website) > 200 or any(ch in website for ch in " @\\"):
+            problems.append(f"Website {website!r} is not a valid site URL (e.g. https://www.example.com).")
     try:
         require_keys()
     except ConfigError as e:
@@ -173,16 +180,36 @@ def validate_input(state: ReconState) -> dict:
     USAGE.reset()
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
-    return {"address": address, "company_name": company, "status": "ok",
+    return {"address": address, "company_name": company, "website": website, "status": "ok",
             "max_pages": int(state.get("max_pages") or SETTINGS.max_pages),
-            "log": [f"Input accepted: address={address!r}" + (f", company={company!r}" if company else "")]}
+            "log": [f"Input accepted: address={address!r}" + (f", company={company!r}" if company else "")
+                    + (f", website={website!r}" if website else "")]}
+
+
+def _operator_target(state: ReconState) -> dict:
+    """Target fixed by the operator (engagement scope): used as-is, never second-guessed by map data or the LLM."""
+    website = state.get("website")
+    if not website:
+        return {}
+    if why := _unsafe_target(website):
+        return {"status": "failed", "errors": [why], "log": [f"Operator website {website} rejected: {why}"]}
+    name = state.get("company_name") or registered_domain(website)
+    return {"target": TargetCompany(name=name, website=website, confidence="high",
+                                    reasoning="Provided by the operator as the in-scope website.").model_dump(),
+            "log": [f"Target fixed by operator: {name} -> {website} (map data and search are not used to choose it)."]}
 
 
 def geocode(state: ReconState) -> dict:
+    fixed = _operator_target(state)
     try:
         geo = geocode_address(state["address"], state.get("company_name"))
     except GeocodeError as e:
-        return {"location": {}, "candidates": [], "errors": [str(e)], "log": [f"Geocoding failed: {e}"]}
+        out = {"location": {}, "candidates": [], "errors": [str(e)], "log": [f"Geocoding failed: {e}"]}
+        if fixed:
+            out.update({k: v for k, v in fixed.items() if k not in ("log", "errors")})
+            out["errors"] += fixed.get("errors", [])
+            out["log"] += fixed["log"]
+        return out
 
     cands = [c.model_dump() for c in geo.candidates]
     update: dict[str, Any] = {
@@ -202,6 +229,11 @@ def geocode(state: ReconState) -> dict:
             chosen = scored[0]
     elif with_site and (with_site[0].distance_m or 0) <= 50:
         chosen = with_site[0]
+    if fixed:
+        update.update({k: v for k, v in fixed.items() if k not in ("log", "errors")})
+        update["errors"] = fixed.get("errors", [])
+        update["log"] += fixed["log"]
+        return update
     if chosen and (why := _unsafe_target(chosen.website)):
         update["log"].append(f"Map website {chosen.website} rejected: {why}; falling back to search.")
         chosen = None
@@ -243,6 +275,13 @@ def resolve_target(state: ReconState) -> dict:
         target: TargetCompany = invoke_structured(TargetCompany, prompt)
     except Exception as e:
         return {"errors": errors + [f"LLM failed while resolving target: {e}"], "log": ["LLM target resolution failed."]}
+    if target.website and target.confidence == "low":
+        # A wrong guess means crawling an organization nobody authorized - stop and let the operator decide.
+        why = (f"Target uncertain: the best guess is {target.name} ({target.website}) but confidence is low. "
+               "Re-run with the in-scope website (--website / 'Website' field) or a company name.")
+        return {"target": {**target.model_dump(), "website": None}, "errors": errors + [why],
+                "log": [f"LLM guessed {target.name} -> {target.website} with LOW confidence; not crawling. "
+                        f"Reason: {target.reasoning}"]}
     unsafe = _unsafe_target(target.website)
     if unsafe:  # e.g. search results / page text steering the LLM towards an internal address
         return {"target": {**target.model_dump(), "website": None}, "errors": errors + [unsafe],
@@ -772,6 +811,8 @@ def route_after_validate(state: ReconState) -> str:
 
 
 def route_after_geocode(state: ReconState) -> str:
+    if state.get("status") == "failed":
+        return "fail"
     if state.get("target", {}).get("website"):
         return "infra_recon"
     if not state.get("location") and not state.get("company_name"):
@@ -842,8 +883,8 @@ def get_graph():
 
 
 def initial_state(address: str, company_name: str | None = None, authorized: bool = False,
-                  max_pages: int | None = None) -> ReconState:
-    return ReconState(address=address, company_name=company_name, authorized=authorized,
+                  max_pages: int | None = None, website: str | None = None) -> ReconState:
+    return ReconState(address=address, company_name=company_name, website=website, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,
                       employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[],
                       injection_hits=[], timings=[])

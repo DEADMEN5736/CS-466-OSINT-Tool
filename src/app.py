@@ -43,6 +43,10 @@ with st.sidebar:
     address = st.text_input("Street address", "1501 W Bradley Ave, Peoria, IL 61625")
     company = st.text_input("Company name (optional)", "Bradley University",
                             help="Helps pick the right tenant when a building houses several organizations.")
+    website = st.text_input("In-scope website (optional)", "",
+                            placeholder="https://www.example.com",
+                            help="From the engagement letter. When set, the tool crawls exactly this site "
+                                 "instead of guessing the target from map data and search.")
     max_pages = st.slider("Page budget", 4, 40, SETTINGS.max_pages,
                           help="Max pages fetched for extraction. Requests are rate-limited and honor robots.txt.")
     authorized = st.checkbox("I am authorized to assess this target")
@@ -64,7 +68,7 @@ with st.sidebar:
 
 # ----------------------------------------------------------------------------- run
 if run:
-    state = initial_state(address, company or None, authorized, max_pages)
+    state = initial_state(address, company or None, authorized, max_pages, website or None)
     final: dict = dict(state)
     with st.status("Running workflow…", expanded=True) as status:
         try:

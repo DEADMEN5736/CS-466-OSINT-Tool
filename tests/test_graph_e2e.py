@@ -121,3 +121,41 @@ def test_full_graph_offline(offline):
 def test_graph_rejects_unauthorized_run(offline):
     final = graph.build_graph().invoke(graph.initial_state("1 Main St, Peoria, IL", "X University"))
     assert final["status"] == "failed" and any("Authorization" in e for e in final["errors"])
+
+
+def test_operator_website_skips_target_guessing(offline, monkeypatch):
+    def no_target_llm(schema, prompt):
+        assert schema is not TargetCompany, "target must not be guessed when the operator fixed it"
+        return fake_llm(schema, prompt)
+    monkeypatch.setattr(graph, "invoke_structured", no_target_llm)
+    state = graph.initial_state("1 Main St, Peoria, IL", None, authorized=True, max_pages=4, website="www.x.edu")
+    final = graph.build_graph().invoke(state)
+    assert final["status"] != "failed", final["errors"]
+    assert final["target"]["website"] == "https://www.x.edu"
+    assert final["target"]["name"] == "x.edu"
+    assert any("fixed by operator" in line for line in final["log"])
+
+
+def test_operator_website_must_be_valid(offline):
+    state = graph.initial_state("1 Main St, Peoria, IL", None, authorized=True, website="not a site")
+    final = graph.build_graph().invoke(state)
+    assert final["status"] == "failed" and any("not a valid site URL" in e for e in final["errors"])
+
+
+def test_operator_website_must_be_public(offline, monkeypatch):
+    monkeypatch.setattr(graph.crawler_mod, "SSRF_GUARD", True)
+    state = graph.initial_state("1 Main St, Peoria, IL", None, authorized=True, website="http://127.0.0.1.nip.io")
+    final = graph.build_graph().invoke(state)
+    assert final["status"] == "failed" and not final.get("report_path")
+
+
+def test_low_confidence_target_is_not_crawled(offline, monkeypatch):
+    def unsure(schema, prompt):
+        if schema is TargetCompany:
+            return TargetCompany(name="Some Tenant LLC", website="https://tenant.example", confidence="low")
+        return fake_llm(schema, prompt)
+    monkeypatch.setattr(graph, "invoke_structured", unsure)
+    final = graph.build_graph().invoke(graph.initial_state("1 Main St, Peoria, IL", None, authorized=True))
+    assert final["status"] == "failed"
+    assert any("Target uncertain" in e for e in final["errors"])
+    assert not final.get("pages_visited")

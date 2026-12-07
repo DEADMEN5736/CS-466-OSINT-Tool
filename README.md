@@ -44,7 +44,7 @@ Q&A agent (create_agent + tools + memory)
 |---|---|---|
 | `validate_input` | Guardrail: requires an authorization acknowledgement, validates the address, checks API keys | – |
 | `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
-| `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target | ✅ |
+| `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target. A **low-confidence** guess stops the run instead of crawling an organization nobody authorized | ✅ |
 | `infra_recon` | **Tool 5:** DNS-over-HTTPS lookups of MX, SPF and DMARC give the mail provider, the third-party services allowed to send as the domain, and an email **spoofability rating**. **Tool 6:** Certificate Transparency logs (crt.sh) list every hostname with a public TLS certificate; hosts are tagged (remote access, non-production, SSO, mail ...) | Each lookup is optional: a failure is logged and the run continues |
 | `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs. **Listing pages** (staff, team, directory) are preferred over one-page-per-person profile folders, which enrichment covers without LLM calls | – |
 | `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output). Photos, social links and profile links are then matched to each person from the page's HTML (`media.py`) | ✅ |
@@ -131,6 +131,8 @@ streamlit run src/app.py
 ```powershell
 python src/main.py "1501 W Bradley Ave, Peoria, IL 61625" --company "Bradley University" --authorized --max-pages 12
 ```
+
+Add `--website https://www.bradley.edu` (or the UI's *In-scope website* field) to pin the target to the site named in the engagement letter. The tool then crawls exactly that site and never lets map data or the LLM choose it.
 
 Reports are saved to `output/osint_<domain>_<timestamp>.xlsx`.
 

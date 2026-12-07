@@ -21,12 +21,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="LLM-powered OSINT recon: physical address -> Excel intel report")
     ap.add_argument("address", help="Street address of the target organization")
     ap.add_argument("--company", help="Optional company name to disambiguate multi-tenant buildings")
+    ap.add_argument("--website", help="In-scope website from the engagement letter (skips guessing the target)")
     ap.add_argument("--max-pages", type=int, default=None, help="Page budget for the crawl (default from config)")
     ap.add_argument("--authorized", action="store_true",
                     help="Confirm you are authorized to perform reconnaissance against this target")
     args = ap.parse_args(argv)
 
-    state = initial_state(args.address, args.company, args.authorized, args.max_pages)
+    state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website)
     final: dict = dict(state)
     if tracing_enabled():
         print("[langsmith] tracing enabled - see https://smith.langchain.com", flush=True)

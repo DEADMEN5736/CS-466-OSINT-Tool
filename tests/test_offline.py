@@ -314,3 +314,59 @@ def test_save_and_load_run_roundtrip(tmp_path):
     loaded = load_run(runs[0]["path"])
     assert "corpus" not in loaded and loaded["employees"][0]["name"] == "Jane Doe"
     assert any("missing" in e for e in loaded["errors"])   # xlsx does not exist in tmp dir
+
+
+def _fake_fetcher(tmp_path, monkeypatch, responder):
+    import io
+
+    import requests
+
+    from osint.tools import crawler
+
+    f = crawler.ScopedFetcher("x.edu")
+    f.cache = crawler.ResponseCache(tmp_path, 24)
+    f._robots["https://www.x.edu"] = None          # no robots restrictions
+    monkeypatch.setattr(crawler.SETTINGS.__class__, "request_delay", 0.0, raising=False)
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        return responder(url, requests, io)
+
+    monkeypatch.setattr(f.session, "get", get)
+    return f, calls
+
+
+def test_response_cache_serves_repeat_requests(tmp_path, monkeypatch):
+    def ok(url, requests, io):
+        r = requests.Response()
+        r.status_code, r.url = 200, url
+        r.headers["Content-Type"] = "text/html; charset=utf-8"
+        body = io.BytesIO(b"<html><main>Jane Doe jdoe@x.edu</main></html>")
+
+        class Raw:  # mimics urllib3's read(amt, decode_content=...)
+            def read(self, n, decode_content=True):
+                return body.read(n)
+        r.raw = Raw()
+        return r
+
+    f, calls = _fake_fetcher(tmp_path, monkeypatch, ok)
+    p1 = f.fetch_page("https://www.x.edu/staff")
+    p2 = f.fetch_page("https://www.x.edu/staff")
+    assert len(calls) == 1 and f.cache.hits == 1
+    assert "jdoe@x.edu" in p2.text and p1.text == p2.text
+
+
+def test_response_cache_remembers_timeouts(tmp_path, monkeypatch):
+    from osint.tools.crawler import FetchError
+
+    def timeout(url, requests, io):
+        raise requests.Timeout("read timed out")
+
+    f, calls = _fake_fetcher(tmp_path, monkeypatch, timeout)
+    for _ in range(2):
+        try:
+            f.get("https://www.x.edu/slow-sitemap.xml")
+        except FetchError as e:
+            last = str(e)
+    assert len(calls) == 1 and "cached failure" in last

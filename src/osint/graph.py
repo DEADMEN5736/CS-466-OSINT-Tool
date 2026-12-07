@@ -594,6 +594,13 @@ def _email_sec_brief(sec: dict) -> str:
             f"third-party senders: {', '.join(sec['senders'][:8]) or 'none'}")
 
 
+def _http_stats() -> str:
+    with _fetchers_lock:
+        made = sum(f.requests_made for f in _fetchers.values())
+        hits = sum(f.cache.hits for f in _fetchers.values())
+    return f"HTTP: {made} requests to the target, {hits} served from cache."
+
+
 def export(state: ReconState) -> dict:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = (state.get("scope_domain") or "target").replace(".", "_")
@@ -608,7 +615,7 @@ def export(state: ReconState) -> dict:
     except Exception as e:
         return {**result, "errors": [f"Could not save run JSON: {e}"],
                 "log": [USAGE.describe(), f"Report written to {path}"]}
-    return {**result, "log": [USAGE.describe(), f"Report written to {path} (+ .json for replay)"]}
+    return {**result, "log": [USAGE.describe(), _http_stats(), f"Report written to {path} (+ .json for replay)"]}
 
 
 def fail(state: ReconState) -> dict:

@@ -147,6 +147,7 @@ python -m pytest -q
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
 | `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
+| `OSINT_CACHE_HOURS` | `24` | On-disk HTTP cache for target pages (`output/cache`); timeouts and errors are remembered for 1 h. `0` disables it |
 | `OSINT_SPILLOVER_SECONDS` | `8` | Use the fallback model instead of waiting longer than this |
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |

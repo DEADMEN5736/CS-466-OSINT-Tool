@@ -9,10 +9,14 @@ Guardrails built in here (these matter in real engagements, not just for grading
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
+import os
 import re
 import threading
 import time
+from pathlib import Path
 import urllib.robotparser
 from dataclasses import dataclass
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -38,6 +42,65 @@ DOC_KEYWORDS = {
     "onboarding": 5, "new-employee": 6, "human-resources": 4, "hr": 2,
 }
 SKIP_RE = re.compile(r"\.(jpg|jpeg|png|gif|svg|webp|css|js|ico|zip|mp4|mp3|mov|docx?|xlsx?|pptx?)$|/(wp-json|feed|tag|category)/", re.I)
+
+
+CACHE_HOURS = float(os.getenv("OSINT_CACHE_HOURS", "24"))   # 0 disables the cache
+FAILURE_CACHE_HOURS = 1.0                                    # remember slow/broken URLs briefly
+
+
+class ResponseCache:
+    """Tiny on-disk HTTP cache: re-runs are faster and send far fewer requests to the target."""
+
+    def __init__(self, root: Path, ttl_hours: float):
+        self.root, self.ttl = Path(root), ttl_hours * 3600
+        self.hits = 0
+
+    def _paths(self, url: str) -> tuple[Path, Path]:
+        h = hashlib.sha1(url.encode()).hexdigest()
+        d = self.root / h[:2]
+        return d / f"{h}.json", d / f"{h}.bin"
+
+    def get(self, url: str) -> tuple[dict, bytes | None] | None:
+        if self.ttl <= 0:
+            return None
+        meta_p, body_p = self._paths(url)
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        ttl = FAILURE_CACHE_HOURS * 3600 if meta.get("error") else self.ttl
+        if time.time() - meta.get("ts", 0) > ttl:
+            return None
+        body = None
+        if not meta.get("error"):
+            try:
+                body = body_p.read_bytes()
+            except OSError:
+                return None
+        self.hits += 1
+        return meta, body
+
+    def put(self, url: str, meta: dict, body: bytes | None = None) -> None:
+        if self.ttl <= 0:
+            return
+        meta_p, body_p = self._paths(url)
+        try:
+            meta_p.parent.mkdir(parents=True, exist_ok=True)
+            if body is not None:
+                body_p.write_bytes(body)
+            meta_p.write_text(json.dumps({**meta, "ts": time.time()}), encoding="utf-8")
+        except OSError:
+            pass  # caching is best-effort
+
+
+def _cached_response(meta: dict, body: bytes) -> requests.Response:
+    from requests.structures import CaseInsensitiveDict
+
+    r = requests.Response()
+    r.status_code, r.url, r._content = 200, meta["url"], body
+    r.headers = CaseInsensitiveDict({"Content-Type": meta.get("content_type", "")})
+    r.encoding = meta.get("encoding")
+    return r
 
 
 class OutOfScopeError(ValueError):
@@ -97,6 +160,7 @@ class ScopedFetcher:
         self._lock = threading.Lock()
         self._last_request = 0.0
         self.requests_made = 0
+        self.cache = ResponseCache(SETTINGS.output_dir / "cache", CACHE_HOURS)
 
     # -- politeness --
     def _throttle(self) -> None:
@@ -135,11 +199,19 @@ class ScopedFetcher:
             raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
         if not self.robots_allows(url):
             raise FetchError(f"Disallowed by robots.txt: {url}")
+        cached = self.cache.get(url)
+        if cached:
+            meta, body = cached
+            if meta.get("error"):
+                raise FetchError(f"{meta['error']} (cached failure)")
+            return _cached_response(meta, body)
         self._throttle()
         try:
             r = self.session.get(url, timeout=SETTINGS.request_timeout, stream=True, allow_redirects=True)
             r.raise_for_status()
         except requests.RequestException as e:
+            if isinstance(e, (requests.Timeout, requests.HTTPError)):  # don't retry these again for a while
+                self.cache.put(url, {"url": url, "error": f"Failed to fetch {url}: {e}"})
             raise FetchError(f"Failed to fetch {url}: {e}") from e
         if not in_scope(r.url, self.scope_domain):
             raise OutOfScopeError(f"Redirected out of scope: {url} -> {r.url}")
@@ -149,6 +221,8 @@ class ScopedFetcher:
         r._content = r.raw.read(MAX_BYTES + 1, decode_content=True)
         if len(r._content) > MAX_BYTES:
             raise FetchError(f"Response too large: {url}")
+        self.cache.put(url, {"url": r.url, "content_type": r.headers.get("Content-Type", ""),
+                             "encoding": r.encoding}, r._content)
         return r
 
     def fetch_page(self, url: str) -> FetchedPage:

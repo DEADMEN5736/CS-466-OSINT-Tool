@@ -25,3 +25,21 @@ def test_checks_fix_what_they_should():
     assert [p["name"] for p in checked] == ["Ann Lee", "Bo Ng", "Cy Do"]
     assert [p["email"] for p in checked] == ["alee@x.edu", None, None]
     assert score(checked, GOLD)["emails_wrong"] == 0
+
+
+def test_recall_retry_stage_mirrors_the_pipeline(monkeypatch):
+    import eval_extraction as ev
+    from osint.models import Employee, PageExtraction
+
+    html = "".join(f"<h3>{n}</h3>" for n in ["Ann Lee", "Bo Ng", "Cy Do", "Di Wu", "Ed Fox", "Fay Orr"])
+    asked = []
+
+    def fake(schema, prompt, model):
+        asked.append(prompt)
+        return PageExtraction(employees=[Employee(name=n) for n in ["Ann Lee", "Bo Ng", "Cy Do", "Di Wu", "Ed Fox"]])
+
+    monkeypatch.setattr(ev, "invoke_on_model", fake)
+    people, retried = ev.with_recall_retry([{"name": "Fay Orr"}], "PROMPT", html, "m")
+    assert retried and len(people) == 6 and "Ann Lee" in asked[0]
+    same, retried = ev.with_recall_retry([{"name": n} for n in ["Ann Lee", "Bo Ng", "Cy Do", "Di Wu"]], "P", html, "m")
+    assert not retried and len(same) == 4

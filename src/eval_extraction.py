@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from osint import analysis  # noqa: E402
 from osint.config import SETTINGS  # noqa: E402
-from osint.graph import EXTRACT_PROMPT  # noqa: E402
+from osint.graph import EXTRACT_PROMPT, RECALL_HINT  # noqa: E402
 from osint.guard import UNTRUSTED_NOTE, fence  # noqa: E402
 from osint.llm import RESERVE_MODELS, invoke_on_model  # noqa: E402
 from osint.models import PageExtraction  # noqa: E402
@@ -82,12 +82,29 @@ def load_pages(gold_path: Path = GOLD) -> list[dict]:
             continue
         html = cached[1].decode(cached[0].get("encoding") or "utf-8", "replace")
         text, _ = html_to_text(html, pg["url"])
-        pages.append({**pg, "text": text})
+        pages.append({**pg, "text": text, "html": html})
     return pages
 
 
+def with_recall_retry(people: list[dict], prompt: str, html: str, model: str) -> tuple[list[dict], bool]:
+    """The pipeline's recall check (graph._extract_page), pinned to one model: (people, retried)."""
+    expected = analysis.name_headings(html)
+    missing = analysis.missed_names(expected, [p["name"] for p in people])
+    if not (len(missing) >= 5 and len(missing) > len(expected) / 2):
+        return people, False
+    hint = RECALL_HINT.format(n=len(expected), names=fence("\n".join(missing[:60]), "name_list"))
+    retry: PageExtraction = invoke_on_model(PageExtraction, prompt + hint, model)
+    known = {analysis.person_key(p["name"]) for p in people}
+    return people + [e.model_dump() for e in retry.employees if analysis.person_key(e.name) not in known], True
+
+
+STAGES = ("raw", "checked", "pipeline")
+
+
 def evaluate(model: str, pages: list[dict], org: str = "Bradley University") -> dict:
-    raw_rows, checked_rows = [], []
+    """Scores per stage: raw LLM output, + deterministic checks, + recall retry (= production)."""
+    rows: dict[str, list[dict]] = {k: [] for k in STAGES}
+    retries = 0
     for pg in pages:
         prompt = EXTRACT_PROMPT.format(org=org, url=pg["url"], note=UNTRUSTED_NOTE,
                                        text=fence(focus_people_text(pg["text"], SETTINGS.max_page_chars)))
@@ -97,9 +114,17 @@ def evaluate(model: str, pages: list[dict], org: str = "Bradley University") -> 
         except Exception as e:
             print(f"  {model}: failed on {pg['url']}: {str(e)[:120]}")
             people = []
-        raw_rows.append(score(people, pg["people"]))
-        checked_rows.append(score(apply_checks(people, pg["text"]), pg["people"]))
-    return {"model": model, "raw": summarize(raw_rows), "checked": summarize(checked_rows)}
+        full = people
+        if people and pg.get("html"):
+            try:
+                full, retried = with_recall_retry(people, prompt, pg["html"], model)
+                retries += retried
+            except Exception as e:
+                print(f"  {model}: recall retry failed on {pg['url']}: {str(e)[:120]}")
+        rows["raw"].append(score(people, pg["people"]))
+        rows["checked"].append(score(apply_checks(people, pg["text"]), pg["people"]))
+        rows["pipeline"].append(score(apply_checks(full, pg["text"]), pg["people"]))
+    return {"model": model, "recall_retries": retries, **{k: summarize(v) for k, v in rows.items()}}
 
 
 def main() -> None:
@@ -113,11 +138,11 @@ def main() -> None:
     pages = load_pages()
     print(f"{len(pages)} cached pages, {sum(len(p['people']) for p in pages)} gold people\n")
     results = [evaluate(m, pages) for m in args.models]
-    print(f"{'model':<34}{'stage':<9}{'precision':>10}{'recall':>8}{'F1':>7}{'email acc':>11}{'wrong emails':>14}")
+    print(f"{'model':<34}{'stage':<10}{'precision':>10}{'recall':>8}{'F1':>7}{'email acc':>11}{'wrong emails':>14}")
     for r in results:
-        for stage in ("raw", "checked"):
+        for stage in STAGES:
             s = r[stage]
-            print(f"{r['model']:<34}{stage:<9}{s['precision']:>10.2f}{s['recall']:>8.2f}{s['f1']:>7.2f}"
+            print(f"{r['model']:<34}{stage:<10}{s['precision']:>10.2f}{s['recall']:>8.2f}{s['f1']:>7.2f}"
                   f"{s['email_accuracy']:>11.2f}{s['emails_wrong']:>14}")
     if args.out:
         Path(args.out).write_text(json.dumps(results, indent=1), encoding="utf-8")

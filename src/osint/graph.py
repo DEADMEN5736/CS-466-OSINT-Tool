@@ -28,6 +28,7 @@ import math
 import operator
 import re
 import threading
+import time
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -105,7 +106,8 @@ class ReconState(TypedDict, total=False):
     pages_visited: Annotated[list[dict], operator.add]
     corpus: Annotated[list[dict], operator.add]  # raw text of every page/document, for RAG
     errors: Annotated[list[str], operator.add]
-    injection_hits: Annotated[list[dict], operator.add]  # prompt-injection-like text found on target pages
+    injection_hits: Annotated[list[dict], operator.add]
+    timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
     # final
     email_format: dict
@@ -710,6 +712,7 @@ def export(state: ReconState) -> dict:
         return {**result, "errors": [f"Could not save run JSON: {e}"],
                 "log": [USAGE.describe(), f"Report written to {path}"]}
     return {**result, "log": [USAGE.describe(), _http_stats(), *change_log,
+                              "Time per step: " + describe_timings(state.get("timings") or []),
                               f"Report written to {path} (+ .json for replay)"]}
 
 
@@ -743,6 +746,23 @@ def route_after_discover(state: ReconState) -> list[str] | str:
 
 # --------------------------------------------------------------------------- build
 
+def _timed(name: str, fn):
+    """Wrap a node so its wall-clock duration is added to state['timings']."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(state):
+        t0 = time.perf_counter()
+        out = fn(state) or {}
+        return {**out, "timings": [{"node": name, "seconds": round(time.perf_counter() - t0, 2)}]}
+    return run
+
+
+def describe_timings(timings: list[dict]) -> str:
+    """'discover 41.0s, extract_people 230.5s, ...' slowest first."""
+    return ", ".join(f"{t['node']} {t['seconds']:.1f}s" for t in sorted(timings, key=lambda t: -t["seconds"]))
+
+
 def build_graph():
     g = StateGraph(ReconState)
     for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
@@ -750,7 +770,7 @@ def build_graph():
                      ("enrich_profiles", enrich_profiles),
                      ("analyze_documents", analyze_documents), ("summarize", summarize),
                      ("build_index", build_index), ("export", export), ("fail", fail)]:
-        g.add_node(name, fn)
+        g.add_node(name, _timed(name, fn))
     g.add_edge(START, "validate_input")
     g.add_conditional_edges("validate_input", route_after_validate, ["geocode", "fail"])
     g.add_conditional_edges("geocode", route_after_geocode, ["infra_recon", "resolve_target", "fail"])
@@ -781,4 +801,4 @@ def initial_state(address: str, company_name: str | None = None, authorized: boo
     return ReconState(address=address, company_name=company_name, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,
                       employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[],
-                      injection_hits=[])
+                      injection_hits=[], timings=[])

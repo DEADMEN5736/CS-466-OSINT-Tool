@@ -138,6 +138,11 @@ with report_tab:
         tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors"])
         with tabs[0]:
             st.write(s.get("executive_summary", ""))
+            if result.get("timings"):
+                st.caption("⏱ Time per step: " + ", ".join(
+                    f"{t['node']} {t['seconds']:.1f}s" for t in sorted(result["timings"], key=lambda t: -t["seconds"])))
+            if result.get("llm_usage"):
+                st.caption("🤖 " + result["llm_usage"])
             icons = {"critical": "🟥", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪"}
             if s.get("findings"):
                 st.subheader(f"Findings ({len(s['findings'])})")

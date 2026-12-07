@@ -115,6 +115,8 @@ def write_report(state: dict, path: Path) -> Path:
                                if (n := sum(1 for f in summary.get("findings", []) if f.get("severity") == sev)))
                      or "none"),
         ("LLM usage", state.get("llm_usage", "")),
+        ("Time per step", ", ".join(f"{t['node']} {t['seconds']:.1f}s" for t in
+                                    sorted(state.get("timings") or [], key=lambda t: -t["seconds"])) or "n/a"),
         ("Errors / warnings", "\n".join(state.get("errors", [])[:30])),
     ]
     for k, v in rows:

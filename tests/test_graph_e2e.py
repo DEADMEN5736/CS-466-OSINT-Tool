@@ -107,6 +107,10 @@ def test_full_graph_offline(offline):
     assert any("Certificate Transparency" in t for t in titles)
     assert any("high-value" in t for t in titles)
 
+    timed = {t["node"] for t in final["timings"]}
+    assert {"validate_input", "discover", "extract_people", "analyze_documents", "summarize", "export"} <= timed
+    assert any(line.startswith("Time per step: ") for line in final["log"])
+
     report = openpyxl.load_workbook(final["report_path"])
     assert {"Summary", "Findings", "Employees", "Subdomains", "Crawl Log"} <= set(report.sheetnames)
     saved = json.loads((offline / (final["report_path"].rsplit("\\", 1)[-1].rsplit("/", 1)[-1]

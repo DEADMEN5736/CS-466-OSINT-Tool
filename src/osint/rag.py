@@ -168,7 +168,8 @@ class ReconQA:
                 hits = sum(w in hay for w in words)
                 if hits:
                     scored.append((hits, f"- {p['name']} | {p.get('title') or ''} | {p.get('department') or ''} | "
-                                         f"{p.get('email') or ''} | {p.get('phone') or ''} | {p.get('affiliation', 'employee')} "
+                                         f"{p.get('email') or ''} | {p.get('phone') or ''} | {p.get('affiliation', 'employee')} | "
+                                         f"{' '.join(p.get('social_links') or [])} "
                                          f"(source: {p['source_url']})"))
             for r in roles:
                 hay = " ".join(str(r.get(k) or "") for k in ("label", "email")).lower()

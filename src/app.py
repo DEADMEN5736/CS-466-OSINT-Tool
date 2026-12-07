@@ -114,13 +114,21 @@ with report_tab:
         with tabs[1]:
             df = pd.DataFrame(emps)
             if not df.empty:
-                cols = [c for c in ["name", "affiliation", "title", "department", "email", "phone", "location",
-                                    "source_url"] if c in df.columns]
+                cols = [c for c in ["photo_url", "name", "affiliation", "title", "department", "email", "phone",
+                                    "location", "social_links", "source_url"] if c in df.columns]
                 df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
                 df = df.sort_values(["_outside", "name"]).drop(columns="_outside")
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(df, use_container_width=True, hide_index=True, column_config={
+                "photo_url": st.column_config.ImageColumn("Photo", width="small"),
+                "social_links": st.column_config.ListColumn("Social links"),
+                "source_url": st.column_config.LinkColumn("Source"),
+            })
         with tabs[2]:
             st.dataframe(pd.DataFrame(result.get("role_contacts", [])), use_container_width=True, hide_index=True)
+            if result.get("org_socials"):
+                st.subheader("Organization social accounts")
+                st.dataframe(pd.DataFrame(result["org_socials"]), use_container_width=True, hide_index=True,
+                             column_config={"url": st.column_config.LinkColumn("URL")})
         with tabs[3]:
             for d in result.get("documents", []):
                 with st.expander(f"{d['title']} — {d['doc_type']} (sensitivity: {d['sensitivity']})"):

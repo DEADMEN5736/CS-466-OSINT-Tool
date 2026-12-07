@@ -115,7 +115,8 @@ python -m pytest -q
 | Sheet | Contents |
 |---|---|
 | Summary | Target, scope, counts, inferred email format, executive summary, risks, recommendations, errors |
-| Employees | Name, affiliation (employee / affiliate / external), title, department, email, phone, location, source URL |
+| Employees | Name, affiliation (employee / affiliate / external), title, department, email, phone, location, photo URL, social profile links, source URL |
+| Org Social Accounts | The organization's own LinkedIn/X/Facebook/YouTube accounts found on its pages |
 | Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
 | Documents | Handbook/policy title, type, sensitivity, summary, security-relevant items, URL |
 | Crawl Log | Every URL fetched, why, and the outcome |
@@ -155,6 +156,7 @@ tests/test_offline.py
 ```
 
 ## Limitations and future work
+- Photos and social profiles are only taken from the target's own pages. They're matched to people by DOM proximity, alt text and filename/URL slug (`osint/media.py`), and never by searching third-party sites for private individuals.
 - Version 1 stays on the target's own website. LinkedIn and other third-party sources are out of scope, partly because their terms forbid scraping.
 - JavaScript-rendered directories aren't executed (no headless browser).
 - The Groq free tier has tight token-per-minute limits, so large page budgets slow down while it retries and falls back.

@@ -83,6 +83,7 @@ class FetchedPage:
     text: str
     links: list[str]
     raw: bytes = b""
+    html: str = ""
 
 
 class ScopedFetcher:
@@ -158,7 +159,7 @@ class ScopedFetcher:
         if "html" not in ctype and "xml" not in ctype:
             return FetchedPage(url=r.url, content_type="other", text="", links=[])
         text, links = html_to_text(r.text, r.url)
-        return FetchedPage(url=r.url, content_type="html", text=text, links=links)
+        return FetchedPage(url=r.url, content_type="html", text=text, links=links, html=r.text)
 
 
 def html_to_text(html: str, base_url: str) -> tuple[str, list[str]]:

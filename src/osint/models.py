@@ -126,6 +126,8 @@ class ReconSummary(BaseModel):
 
 class EmployeeRecord(Employee):
     source_url: str
+    photo_url: str | None = None
+    social_links: list[str] = Field(default_factory=list)
 
 
 class RoleContactRecord(RoleContact):

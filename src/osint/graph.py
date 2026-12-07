@@ -51,6 +51,7 @@ from . import analysis
 from .config import SETTINGS, ConfigError, require_keys
 from .export import write_report
 from .llm import structured
+from .media import associate_media
 from .rag import RagError, build_index as rag_build_index
 from .models import (
     DocumentAnalysis,
@@ -99,6 +100,7 @@ class ReconState(TypedDict, total=False):
     # results (lists merged across parallel branches)
     employees: Annotated[list[dict], operator.add]
     role_contacts: Annotated[list[dict], operator.add]
+    org_socials: Annotated[list[dict], operator.add]
     documents: Annotated[list[dict], operator.add]
     pages_visited: Annotated[list[dict], operator.add]
     corpus: Annotated[list[dict], operator.add]  # raw text of every page/document, for RAG
@@ -323,7 +325,7 @@ Page text:
 def extract_people(state: ReconState) -> dict:
     org, scope = state["target"]["name"], state["scope_domain"]
     fetcher, extractor = _fetcher(scope), structured(PageExtraction)
-    employees, roles, visited, errors, corpus = {}, [], [], [], []
+    employees, roles, visited, errors, corpus, org_socials = {}, [], [], [], [], []
     dropped = 0
     for url in state.get("people_urls", []):
         try:
@@ -343,15 +345,26 @@ def extract_people(state: ReconState) -> dict:
             errors.append(f"LLM extraction failed on {url}: {e}")
             visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
             continue
+        try:
+            media, page_org_socials = associate_media(page.html, page.url, [e.name for e in result.employees])
+        except Exception as e:  # media is enrichment only - never lose the people because of it
+            media, page_org_socials = {}, []
+            errors.append(f"Photo/social matching failed on {url}: {e}")
+        for s in page_org_socials:
+            if s["url"] not in {o["url"] for o in org_socials}:
+                org_socials.append({**s, "source_url": page.url})
         for emp in result.employees:
             email, phone = analysis.verify_contact(emp.email, emp.phone, page.text)
             dropped += int(bool(emp.email and not email)) + int(bool(emp.phone and not phone))
-            rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url})
+            m = media.get(emp.name, {})
+            rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url,
+                                    "photo_url": m.get("photo_url"), "social_links": m.get("social_links", [])})
             key = rec.name.lower()
             if key in employees:  # merge: keep the first non-empty value of each field
                 old = employees[key]
-                employees[key] = old.model_copy(update={k: v for k, v in rec.model_dump().items()
-                                                        if v and not getattr(old, k)})
+                update = {k: v for k, v in rec.model_dump().items() if v and not getattr(old, k)}
+                update["social_links"] = list(dict.fromkeys(old.social_links + rec.social_links))
+                employees[key] = old.model_copy(update=update)
             else:
                 employees[key] = rec
         for rc in result.role_contacts:
@@ -360,10 +373,13 @@ def extract_people(state: ReconState) -> dict:
                 roles.append(RoleContactRecord(label=rc.label, email=email, phone=phone, source_url=page.url).model_dump())
         visited.append({"url": page.url, "purpose": "people", "status": "ok", "found": len(result.employees)})
     log = [f"People extraction: {len(employees)} unique individuals, {len(roles)} role contacts "
-           f"from {len(visited)} pages."]
+           f"from {len(visited)} pages; {sum(1 for e in employees.values() if e.photo_url)} photos, "
+           f"{sum(1 for e in employees.values() if e.social_links)} with social profiles, "
+           f"{len(org_socials)} organization social accounts."]
     if dropped:
         log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
     return {"employees": [e.model_dump() for e in employees.values()], "role_contacts": roles,
+            "org_socials": org_socials,
             "pages_visited": visited, "errors": errors, "log": log, "corpus": corpus}
 
 
@@ -545,4 +561,4 @@ def initial_state(address: str, company_name: str | None = None, authorized: boo
                   max_pages: int | None = None) -> ReconState:
     return ReconState(address=address, company_name=company_name, authorized=authorized,
                       max_pages=max_pages or SETTINGS.max_pages,
-                      employees=[], role_contacts=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[])
+                      employees=[], role_contacts=[], org_socials=[], documents=[], pages_visited=[], corpus=[], errors=[], log=[])

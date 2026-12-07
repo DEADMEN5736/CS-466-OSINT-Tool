@@ -144,7 +144,7 @@ def test_write_report(tmp_path):
     }
     p = write_report(state, tmp_path / "r.xlsx")
     wb = load_workbook(p)
-    assert wb.sheetnames == ["Summary", "Employees", "Role Contacts", "Documents", "Crawl Log"]
+    assert wb.sheetnames == ["Summary", "Employees", "Role Contacts", "Org Social Accounts", "Documents", "Crawl Log"]
     assert wb["Employees"]["A2"].value == "Jane Doe"
 
 

@@ -65,6 +65,9 @@ def write_report(state: dict, path: Path) -> Path:
         ("  affiliates / external", sum(1 for e in employees if e.get("affiliation", "employee") != "employee")),
         ("  with email", sum(1 for e in employees if e.get("email"))),
         ("  with phone", sum(1 for e in employees if e.get("phone"))),
+        ("  with photo", sum(1 for e in employees if e.get("photo_url"))),
+        ("  with social profiles", sum(1 for e in employees if e.get("social_links"))),
+        ("Org social accounts", len(state.get("org_socials", []))),
         ("Role contacts", len(state.get("role_contacts", []))),
         ("Documents analyzed", len(docs)),
         ("RAG index", f"{state.get('index_chunks', 0)} chunks at {state.get('index_path')}" if state.get("index_path") else "not built"),
@@ -83,16 +86,22 @@ def write_report(state: dict, path: Path) -> Path:
             c.alignment = WRAP
 
     _sheet(wb, "Employees",
-           ["Name", "Affiliation", "Title", "Department", "Email", "Phone", "Location", "Source URL"],
+           ["Name", "Affiliation", "Title", "Department", "Email", "Phone", "Location", "Photo URL",
+            "Social links", "Source URL"],
            [[e.get("name"), e.get("affiliation", "employee"), e.get("title"), e.get("department"), e.get("email"),
-             e.get("phone"), e.get("location"), e.get("source_url")]
+             e.get("phone"), e.get("location"), e.get("photo_url"), "\n".join(e.get("social_links") or []),
+             e.get("source_url")]
             for e in sorted(employees, key=lambda e: (e.get("affiliation", "employee") != "employee", e["name"]))],
-           [26, 12, 32, 28, 30, 18, 22, 60])
+           [26, 12, 32, 28, 30, 18, 22, 45, 45, 60])
 
     _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]
             for r in state.get("role_contacts", [])],
            [32, 32, 18, 60])
+
+    _sheet(wb, "Org Social Accounts", ["Network", "URL", "Found on"],
+           [[s.get("network"), s.get("url"), s.get("source_url")] for s in state.get("org_socials", [])],
+           [16, 60, 60])
 
     _sheet(wb, "Documents",
            ["Title", "Type", "Sensitivity", "Summary", "Security-relevant items", "File", "Pages read", "URL"],

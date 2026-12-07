@@ -4,7 +4,8 @@ Groq's free tier allows ~8k tokens per minute *per model*. The recon graph runs 
 in parallel, so naive calls quickly hit HTTP 429 and lose pages. `invoke_structured` therefore:
   1. estimates the request size and waits for room in a per-model sliding-window token budget,
   2. on a 429, sleeps for the server's "try again in Xs" hint and retries,
-  3. falls back to the second model if the first keeps failing,
+  3. falls back to the second model if the first keeps failing, and finally to optional
+     *reserve* models (separate Groq quotas, lower extraction quality) as a last resort,
   4. records usage statistics (calls, estimated tokens, time spent waiting).
 """
 
@@ -28,6 +29,10 @@ T = TypeVar("T", bound=BaseModel)
 
 TOKENS_PER_MINUTE = int(os.getenv("OSINT_TPM", "7000"))  # stay a little under Groq's 8k free-tier cap
 SPILLOVER_AFTER = float(os.getenv("OSINT_SPILLOVER_SECONDS", "8"))  # use the fallback model rather than wait longer
+# Reserve models: their own Groq quotas, used when the main two are exhausted/failing, or when
+# every main model would make us wait longer than RESERVE_AFTER seconds. Empty string disables.
+RESERVE_MODELS = [m.strip() for m in os.getenv("OSINT_RESERVE_MODELS", "openai/gpt-oss-safeguard-20b").split(",") if m.strip()]
+RESERVE_AFTER = float(os.getenv("OSINT_RESERVE_SECONDS", "30"))
 EXPECTED_OUTPUT_TOKENS = 700
 # gpt-oss models "think" before answering; reasoning tokens count against Groq's limits.
 # "low" cut reasoning tokens ~95% on extraction tasks with identical results in testing.
@@ -168,7 +173,29 @@ def _attempts() -> list[tuple[str, str]]:
     """(model, structured-output method) in the order to try them."""
     p, f = SETTINGS.primary_model, SETTINGS.fallback_model
     order = [(p, "function_calling"), (f, "function_calling"), (f, "json_schema")]
+    order += [(m, "function_calling") for m in RESERVE_MODELS if m not in (p, f)]
     return [(m, meth) for m, meth in order if m not in _exhausted]
+
+
+def _plan(attempts: list[tuple[str, str]], est: int) -> tuple[list[tuple[str, str]], bool]:
+    """Reorder attempts to avoid idling: returns (attempts, spilled).
+
+    * If the first main model would wait > SPILLOVER_AFTER and the other main model has room, swap them.
+    * If every main model would wait > RESERVE_AFTER and a reserve model has room, try it first.
+    """
+    main = [a for a in attempts if a[0] not in RESERVE_MODELS]
+    reserve = [a for a in attempts if a[0] in RESERVE_MODELS]
+    spilled = False
+    if (len(main) > 1 and main[0][0] != main[1][0]
+            and _budget(main[0][0]).wait_time(est) > SPILLOVER_AFTER
+            and _budget(main[1][0]).wait_time(est) == 0):
+        main[0], main[1] = main[1], main[0]
+        spilled = True
+    if main and reserve and min(_budget(m).wait_time(est) for m, _ in main) > RESERVE_AFTER:
+        free = [a for a in reserve if _budget(a[0]).wait_time(est) == 0]
+        if free:
+            return free + main + [a for a in reserve if a not in free], True
+    return main + reserve, spilled
 
 
 def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> T:
@@ -186,12 +213,9 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
     attempts = _attempts()
     if not attempts:
         raise LLMError("All models have exhausted their daily token quota.")
-    # Spillover: each Groq model has its own token budget. If the primary would make us wait
-    # but the fallback has room right now, use the fallback first instead of idling.
-    if (len(attempts) > 1 and attempts[0][0] != attempts[1][0]
-            and _budget(attempts[0][0]).wait_time(est) > SPILLOVER_AFTER
-            and _budget(attempts[1][0]).wait_time(est) == 0):
-        attempts[0], attempts[1] = attempts[1], attempts[0]
+    # Spillover: each Groq model has its own token budget, so prefer one with room over idling.
+    attempts, spilled = _plan(attempts, est)
+    if spilled:
         USAGE.add(spillovers=1)
     last_err: Exception | None = None
     for i, (model, method) in enumerate(attempts):

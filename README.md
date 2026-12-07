@@ -150,6 +150,7 @@ python -m pytest -q
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
 | `OSINT_CACHE_HOURS` | `24` | On-disk HTTP cache for target pages (`output/cache`); timeouts and errors are remembered for 1 h. `0` disables it |
 | `OSINT_SPILLOVER_SECONDS` | `8` | Use the fallback model instead of waiting longer than this |
+| `OSINT_RESERVE_MODELS` | `openai/gpt-oss-safeguard-20b` | Last-resort models with their own Groq quota, used when both main models are exhausted/failing or would make a call wait over `OSINT_RESERVE_SECONDS` (30). Empty disables |
 | `OSINT_REASONING_EFFORT` | `low` | Reasoning effort for gpt-oss models (`low` / `medium` / `high`) |
 | `OSINT_RAG_PDF_PAGES` | `80` | PDF pages indexed per document |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
@@ -184,7 +185,7 @@ tests/test_offline.py
 - Photos and social profiles are only taken from the target's own pages. They're matched to people by DOM proximity, alt text and filename/URL slug (`osint/media.py`), and never by searching third-party sites for private individuals.
 - Version 1 stays on the target's own website. LinkedIn and other third-party sources are out of scope, partly because their terms forbid scraping.
 - JavaScript-rendered directories aren't executed (no headless browser).
-- The Groq free tier allows 8k tokens per minute and **200k tokens per day per model**. One full run uses about 15–25k tokens, so roughly 8–12 runs a day across both models. Load a saved run for demos.
+- The Groq free tier allows 8k tokens per minute and **200k tokens per day per model**. One full run uses about 15–25k tokens, so roughly 8–12 runs a day across both models, plus the reserve model's own quota. Load a saved run for demos.
 - Inferred emails are pattern guesses, kept in their own column. Common surnames may in reality use numbered variants (e.g. `dhamilton1@`).
 - Two different people with the same first and last name would be merged into one row.
 - RAG answers can only cover what the crawl collected. With a small page budget, a department's page may not have been fetched, and the agent will then say so rather than guess.

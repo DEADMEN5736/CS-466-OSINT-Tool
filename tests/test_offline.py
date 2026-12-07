@@ -370,3 +370,56 @@ def test_response_cache_remembers_timeouts(tmp_path, monkeypatch):
         except FetchError as e:
             last = str(e)
     assert len(calls) == 1 and "cached failure" in last
+
+
+def _fake_chat_factory(calls, errors=None):
+    errors = errors or {}
+
+    class FakeChat:
+        def __init__(self, model):
+            self.model = model
+
+        def with_structured_output(self, schema, method, include_raw):
+            model = self.model
+
+            class R:
+                def invoke(self, prompt):
+                    calls.append((model, method))
+                    if (model, method) in errors:
+                        raise errors[(model, method)]
+                    return {"raw": None, "parsed": TargetCompany(name=model), "parsing_error": None}
+            return R()
+    return FakeChat
+
+
+def test_reserve_model_used_when_main_models_are_busy(monkeypatch):
+    from osint import llm
+
+    calls = []
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls)(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    monkeypatch.setattr(llm, "RESERVE_MODELS", ["reserve/model"])
+    assert llm.invoke_structured(TargetCompany, "a").name == llm.SETTINGS.primary_model   # room: main first
+    for m in (llm.SETTINGS.primary_model, llm.SETTINGS.fallback_model):
+        b = llm._budget(m)
+        b.events.append((llm.time.monotonic(), b.per_minute))                             # both full for ~60 s
+    assert llm.invoke_structured(TargetCompany, "b").name == "reserve/model"
+
+
+def test_reserve_model_is_last_resort_after_failures(monkeypatch):
+    import groq
+
+    from osint import llm
+
+    calls = []
+    bad = _fake_groq_error(groq.BadRequestError, 400, "Failed to call a function")
+    errors = {(llm.SETTINGS.primary_model, "function_calling"): bad,
+              (llm.SETTINGS.fallback_model, "function_calling"): bad,
+              (llm.SETTINGS.fallback_model, "json_schema"): bad}
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls, errors)(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    monkeypatch.setattr(llm, "RESERVE_MODELS", ["reserve/model"])
+    assert llm.invoke_structured(TargetCompany, "a").name == "reserve/model"
+    assert calls[-1] == ("reserve/model", "function_calling") and len(calls) == 4

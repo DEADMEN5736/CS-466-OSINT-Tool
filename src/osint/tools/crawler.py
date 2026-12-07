@@ -55,6 +55,7 @@ FETCH_RETRIES = max(0, int(os.getenv("OSINT_FETCH_RETRIES", "1")))  # extra trie
 ROBOTS_RETRIES = max(2, FETCH_RETRIES)  # robots.txt gates the whole site, so it gets more chances
 RETRY_STATUS = {429, 502, 503, 504}
 MAX_RETRY_WAIT = 30.0
+CONNECT_TIMEOUT = float(os.getenv("OSINT_CONNECT_TIMEOUT", "10"))  # a host that won't even connect is down
 
 
 def _retry_after(value: str | None, default: float) -> float:
@@ -231,14 +232,19 @@ class ScopedFetcher:
         """GET with a few retries for timeouts, dropped connections and 429/502/503/504.
 
         One slow moment on the target should not cost a page, or (for robots.txt) the whole site.
-        Waits 2 s, 4 s, ... or the server's Retry-After (capped), and goes through the rate limiter."""
+        Waits 2 s, 4 s, ... or the server's Retry-After (capped), and goes through the rate limiter.
+        A host that does not accept the connection within CONNECT_TIMEOUT is not retried: it is down or
+        firewalled (dev.bradley.edu cost 90 s of retries in a live run), not slow."""
+        t = kwargs.get("timeout")
+        if isinstance(t, (int, float)):
+            kwargs["timeout"] = (min(CONNECT_TIMEOUT, t), t)
         attempt = 0
         while True:
             self._throttle()
             try:
                 r = self.session.get(url, **kwargs)
             except (requests.Timeout, requests.ConnectionError) as e:
-                if attempt >= retries:
+                if attempt >= retries or isinstance(e, requests.ConnectTimeout):
                     raise
                 AUDIT.record("target", url, "retry", type(e).__name__)
                 wait = 2.0 * (attempt + 1)

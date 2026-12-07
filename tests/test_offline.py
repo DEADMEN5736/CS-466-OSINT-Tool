@@ -986,3 +986,24 @@ def test_spoofing_finding_recommendation_uses_hardening_steps():
            "spf": parse_spf(["v=spf1 -all"]), "dmarc": parse_dmarc(["v=DMARC1; p=quarantine; rua=mailto:a@x.edu"])}
     f = analysis.baseline_findings({"employees": [], "email_security": sec})[0]
     assert "p=reject" in f["recommendation"] and "SPF" not in f["recommendation"]
+
+
+def test_unreachable_host_is_not_retried(tmp_path, monkeypatch):
+    import requests as rq
+
+    from osint.tools import crawler
+
+    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    f, _ = _fake_fetcher(tmp_path, monkeypatch, None)
+    del f._robots["https://www.x.edu"]
+    tries, timeouts = [], []
+
+    def get(url, **kw):
+        tries.append(url)
+        timeouts.append(kw.get("timeout"))
+        raise rq.ConnectTimeout("no answer")
+
+    monkeypatch.setattr(f.session, "get", get)
+    assert not f.robots_allows("https://www.x.edu/staff")  # RFC 9309: unreachable -> stay out
+    assert len(tries) == 1
+    assert timeouts[0][0] <= crawler.CONNECT_TIMEOUT  # (connect, read) split

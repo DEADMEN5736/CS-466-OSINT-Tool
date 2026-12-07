@@ -620,6 +620,8 @@ def test_excel_export_neutralises_formula_injection(tmp_path):
 
 def test_name_headings_and_recall_retry(monkeypatch):
     from osint import graph
+    from osint import heuristic as _h
+    monkeypatch.setattr(_h, "fill_from_cards", lambda people, html, missing: ([], 0))  # exercise the LLM retry
     from osint.analysis import missed_names, name_headings
     from osint.models import Employee, PageExtraction
     from osint.tools.crawler import FetchedPage
@@ -798,6 +800,8 @@ def test_extract_people_runs_llm_calls_in_parallel_in_crawl_order(monkeypatch):
 
 def test_extract_page_merges_windows_and_retries_on_the_right_one(monkeypatch):
     from osint import graph
+    from osint import heuristic as _h
+    monkeypatch.setattr(_h, "fill_from_cards", lambda people, html, missing: ([], 0))  # exercise the LLM retry
     from osint.models import Employee, PageExtraction, RoleContact
     from osint.tools.crawler import FetchedPage
 
@@ -846,3 +850,24 @@ def test_summarize_without_llm_still_builds_everything(monkeypatch):
     assert out["summary"]["findings"] and out["errors"] and "factual summary" in out["log"][0]
     assert "org_chart" in out and "pretexts" in out                 # later steps were not skipped
     assert "email_format" in out
+
+
+def test_recall_gap_is_filled_from_cards_without_a_second_llm_call(monkeypatch):
+    from osint import graph
+    from osint.models import Employee, PageExtraction
+    from osint.tools.crawler import FetchedPage
+
+    names = ["Ann Lee", "Bo Diaz", "Cy Park", "Di Wong", "Ed Fox", "Fay Orr"]
+    html = "<main>" + "".join(f"<div><h3>{n}</h3><p>Advisor, Example Corp</p></div>" for n in names) + "</main>"
+    calls = []
+
+    def fake(schema, prompt):
+        calls.append(prompt)
+        return PageExtraction(employees=[Employee(name="Ann Lee", title="Advisor, Example Corp")])
+
+    monkeypatch.setattr(graph, "invoke_structured", fake)
+    page = FetchedPage(url="https://x.edu/team", content_type="html", text="", links=[], html=html)
+    result, note, errors = graph._extract_page("X", page, ["text"])
+    assert len(calls) == 1                                          # no retry call
+    assert sorted(e.name for e in result.employees) == sorted(names)
+    assert "5 more read from the page's cards (no extra LLM call)" in note and not errors

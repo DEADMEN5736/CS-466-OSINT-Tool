@@ -172,6 +172,18 @@ def role_contacts(html: str, people: list[dict]) -> list[dict]:
     return out
 
 
+def fill_from_cards(people: list[dict], html: str, missing: list[str]) -> tuple[list[dict], int]:
+    """Recall without an LLM call: add the page's card people whose names the LLM skipped.
+
+    Returns (added people as dicts, how many of `missing` the cards covered). The caller decides whether
+    that is enough or a second LLM pass is still needed.
+    """
+    want = {person_key(n) for n in missing}
+    known = {person_key(p["name"]) for p in people}
+    added = [c for c in people_from_cards(html) if person_key(c["name"]) in want and person_key(c["name"]) not in known]
+    return added, len(added)
+
+
 def page_extraction(html: str):
     """The cards as a PageExtraction, the same shape the LLM returns (None when the page has no cards)."""
     from .models import Employee, PageExtraction, RoleContact

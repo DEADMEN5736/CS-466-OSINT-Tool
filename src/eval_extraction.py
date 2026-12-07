@@ -93,6 +93,13 @@ def with_recall_retry(people: list[dict], prompt: str, html: str, model: str) ->
     missing = analysis.missed_names(expected, [p["name"] for p in people])
     if not (len(missing) >= 5 and len(missing) > len(expected) / 2):
         return people, False
+    from osint.heuristic import fill_from_cards
+
+    added, covered = fill_from_cards(people, html, missing)
+    people = people + added
+    if covered >= 0.8 * len(missing):
+        return people, False  # the cards filled the gap: no second LLM call
+    missing = analysis.missed_names(expected, [p["name"] for p in people])
     hint = RECALL_HINT.format(n=len(expected), names=fence("\n".join(missing[:60]), "name_list"))
     retry: PageExtraction = invoke_on_model(PageExtraction, prompt + hint, model)
     known = {analysis.person_key(p["name"]) for p in people}

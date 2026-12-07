@@ -631,6 +631,17 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
     expected = analysis.name_headings(page.html)
     missing = analysis.missed_names(expected, [e.name for e in result.employees])
     if len(missing) >= 5 and len(missing) > len(expected) / 2:
+        # First read the skipped people from the page's own cards (no LLM call). Only when the cards
+        # cover too few of them is the LLM asked again.
+        added, covered = heuristic.fill_from_cards([e.model_dump() for e in result.employees], page.html, missing)
+        if added:
+            from .models import Employee
+
+            result.employees += [Employee(**p) for p in added]
+        if covered >= 0.8 * len(missing):
+            return result, (f"{page.url}: {len(expected)} name headings, LLM pass {len(expected) - len(missing)}, "
+                            f"{covered} more read from the page's cards (no extra LLM call)"), errors
+        missing = analysis.missed_names(expected, [e.name for e in result.employees])
         # re-ask on the window that holds most of the missing names
         text = max(texts, key=lambda t: sum(1 for n in missing if n in t))
         try:

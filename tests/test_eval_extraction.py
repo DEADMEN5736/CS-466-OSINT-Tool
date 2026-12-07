@@ -29,6 +29,8 @@ def test_checks_fix_what_they_should():
 
 def test_recall_retry_stage_mirrors_the_pipeline(monkeypatch):
     import eval_extraction as ev
+    from osint import heuristic as _h
+    monkeypatch.setattr(_h, "fill_from_cards", lambda people, html, missing: ([], 0))  # exercise the LLM retry
     from osint.models import Employee, PageExtraction
 
     html = "".join(f"<h3>{n}</h3>" for n in ["Ann Lee", "Bo Ng", "Cy Do", "Di Wu", "Ed Fox", "Fay Orr"])

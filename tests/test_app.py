@@ -127,3 +127,19 @@ def test_account_links_label_networks():
                                "https://karl.example.com/"])
     assert out == ("[ORCID](https://orcid.org/0000-0001-9925-6388) · [LinkedIn](https://www.linkedin.com/in/jdoe)"
                    " · [karl.example.com](https://karl.example.com/)")
+
+
+def test_untrusted_text_cannot_load_remote_images(tmp_path):
+    state = _finished_run(tmp_path)
+    pixel = "![x](https://attacker.example/p.png?leak=1)"
+    state["summary"]["executive_summary"] = "Summary " + pixel
+    state["summary"]["findings"][0]["evidence"] = "flast " + pixel
+    state["documents"] = [{"title": "Handbook", "doc_type": "handbook", "sensitivity": "high", "url": "https://www.x.edu/h.pdf",
+                           "summary": "Doc " + pixel, "security_relevant_items": [pixel], "metadata": {}}]
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["result"] = state
+    at.run()
+    assert not at.exception
+    shown = [m.value for m in at.markdown]
+    assert not any("attacker.example" in v for v in shown)
+    assert any("[image removed: x]" in v for v in shown)

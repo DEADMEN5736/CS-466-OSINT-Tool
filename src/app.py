@@ -26,6 +26,7 @@ from osint.orgchart import to_dot
 from osint.media import classify_social
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
+from osint.safe_text import safe_md
 
 NODE_LABELS = {
     "validate_input": "Validating input & guardrails",
@@ -135,7 +136,7 @@ def render_gallery(people: list[dict], per_row: int = 6) -> None:
             score, level, _ = person_exposure(p)
             col.image(p["photo_url"], width="stretch")
             links = account_links(p.get("social_links") or [])
-            col.markdown(f"**{p['name']}**  \n{(p.get('title') or '')[:60]}  \nExposure: {level} ({score})"
+            col.markdown(f"**{safe_md(p['name'])}**  \n{safe_md((p.get('title') or '')[:60])}  \nExposure: {level} ({score})"
                          + (f"  \n{links}" if links else ""))
 
 
@@ -155,7 +156,7 @@ if run:
                     delta = delta or {}
                     st.write(f"**{NODE_LABELS.get(node, node)}**")
                     for line in delta.get("log", []):
-                        st.write("  " + line)
+                        st.write("  " + safe_md(line))
                     for k, v in delta.items():
                         if isinstance(v, list) and isinstance(final.get(k), list):
                             final[k] = final[k] + v
@@ -183,7 +184,7 @@ with report_tab:
     elif result.get("status") == "failed" or not result.get("report_path"):
         st.error("The run did not complete.")
         for e in result.get("errors", []):
-            st.write("• " + e)
+            st.write("• " + safe_md(e))
         options = target_options(result)
         if options:
             st.markdown("**Is the target one of these?** Pick the site named in your engagement letter, "
@@ -247,11 +248,11 @@ with report_tab:
             loc = result.get("location") or {}
             if loc.get("lat") is not None and loc.get("lon") is not None:
                 text_col, map_col = st.columns([3, 2])
-                text_col.write(s.get("executive_summary", ""))
+                text_col.write(safe_md(s.get("executive_summary", "")))
                 map_col.map(pd.DataFrame([{"lat": loc["lat"], "lon": loc["lon"]}]), zoom=14, size=40)
                 map_col.caption(f"📍 {loc.get('display_name', '')}")
             else:
-                st.write(s.get("executive_summary", ""))
+                st.write(safe_md(s.get("executive_summary", "")))
             if result.get("timings"):
                 st.caption("⏱ Time per step: " + ", ".join(
                     f"{t['node']} {t['seconds']:.1f}s" for t in sorted(result["timings"], key=lambda t: -t["seconds"])))
@@ -264,16 +265,16 @@ with report_tab:
                     with st.expander(f"{icons.get(p['likelihood'], '')} {p['group']} — likelihood "
                                      f"{p['likelihood']}, {p['reachable']} of {p['people']} reachable"):
                         st.markdown(f"**Likely scenario:** {p['scenario']}")
-                        st.markdown("**Why it would be credible:**\n" + "\n".join(f"- {e}" for e in p["evidence"]))
+                        st.markdown("**Why it would be credible:**\n" + "\n".join(f"- {safe_md(e)}" for e in p["evidence"]))
                         st.markdown("**Defenses:**\n" + "\n".join(f"- {d}" for d in p["defenses"]))
                         st.caption("ATT&CK: " + ", ".join(attack_label(t) for t in p["attack"]))
             if s.get("findings"):
                 st.subheader(f"Findings ({len(s['findings'])})")
             for f in s.get("findings", []):
-                with st.expander(f"{icons.get(f['severity'], '')} {f['severity'].upper()} — {f['title']}"):
-                    st.markdown(f"**Category:** {f.get('category')} · **Source:** {f.get('source')}")
-                    st.markdown(f"**Evidence:** {f.get('evidence')}")
-                    st.markdown(f"**Recommendation:** {f.get('recommendation')}")
+                with st.expander(f"{icons.get(f['severity'], '')} {f['severity'].upper()} — {safe_md(f['title'])}"):
+                    st.markdown(f"**Category:** {safe_md(f.get('category'))} · **Source:** {safe_md(f.get('source'))}")
+                    st.markdown(f"**Evidence:** {safe_md(f.get('evidence'))}")
+                    st.markdown(f"**Recommendation:** {safe_md(f.get('recommendation'))}")
                     if techniques := (f.get("attack") or map_finding(f)):  # older saved runs lack the field
                         st.markdown("**MITRE ATT&CK:** " + ", ".join(
                             f"[{attack_label(t)}](https://attack.mitre.org/techniques/{t.replace('.', '/')}/)"
@@ -316,9 +317,9 @@ with report_tab:
                              column_config={"url": st.column_config.LinkColumn("URL")})
         with tabs[3]:
             for d in result.get("documents", []):
-                with st.expander(f"{d['title']} — {d['doc_type']} (sensitivity: {d['sensitivity']})"):
-                    st.write(d["summary"])
-                    st.markdown("\n".join(f"- {i}" for i in d.get("security_relevant_items", [])))
+                with st.expander(f"{safe_md(d['title'])} — {d['doc_type']} (sensitivity: {d['sensitivity']})"):
+                    st.write(safe_md(d["summary"]))
+                    st.markdown("\n".join(f"- {safe_md(i)}" for i in d.get("security_relevant_items", [])))
                     md = d.get("metadata") or {}
                     if any(md.values()):
                         st.caption("Metadata — author: {} · software: {} · created: {}".format(
@@ -377,7 +378,7 @@ with report_tab:
                              width="stretch", hide_index=True)
         with tabs[6]:
             for e in result.get("errors", []) or ["None"]:
-                st.write("• " + e)
+                st.write("• " + safe_md(e))
 
 # ----------------------------------------------------------------------------- RAG Q&A
 with ask_tab:
@@ -423,13 +424,13 @@ with ask_tab:
         with chat_box:
             for msg in st.session_state.get("chat", []):
                 with st.chat_message(msg["role"]):
-                    st.markdown(msg["content"])
+                    st.markdown(safe_md(msg["content"]))
                     if msg.get("tools"):
                         st.caption("Tools used: " + ", ".join(f"`{c['tool']}({c['query']})`" for c in msg["tools"]))
             if question:
                 st.session_state["chat"].append({"role": "user", "content": question})
                 with st.chat_message("user"):
-                    st.markdown(question)
+                    st.markdown(safe_md(question))
                 with st.chat_message("assistant"):
                     with st.spinner("Thinking…"):
                         try:
@@ -437,7 +438,7 @@ with ask_tab:
                             answer, tools = r["answer"], r["tool_calls"]
                         except RagError as e:
                             answer, tools = f"⚠️ {e}", []
-                    st.markdown(answer)
+                    st.markdown(safe_md(answer))
                     if tools:
                         st.caption("Tools used: " + ", ".join(f"`{c['tool']}({c['query']})`" for c in tools))
                 st.session_state["chat"].append({"role": "assistant", "content": answer, "tools": tools})

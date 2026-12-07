@@ -190,8 +190,10 @@ def write_report(state: dict, path: Path) -> Path:
 
     subs = state.get("subdomains") or {}
     if subs.get("hosts"):
-        _sheet(wb, "Subdomains", ["Host", "Why interesting"],
-               [[h["host"], ", ".join(h["tags"])] for h in subs["hosts"]], [50, 50])
+        _sheet(wb, "Subdomains", ["Host", "Why interesting", "Public DNS (A records)", "Status"],
+               [[h["host"], ", ".join(h["tags"]), ", ".join(h.get("ips") or []),
+                 {True: "live", False: "no public record (stale certificate?)", None: "lookup failed"}.get(h.get("live"), "")
+                 if "live" in h else ""] for h in subs["hosts"]], [50, 40, 40, 34])
 
     ch = state.get("changes") or {}
     if ch:

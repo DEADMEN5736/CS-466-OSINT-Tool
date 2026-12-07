@@ -63,7 +63,43 @@ def classify(names: set[str], domain: str) -> list[dict]:
     return sorted(out, key=lambda h: (not h["tags"], h["host"]))
 
 
-def enumerate_subdomains(domain: str) -> dict:
+def resolve_public(hosts: list[str], workers: int = 8) -> dict[str, list[str] | None]:
+    """{host: [IPv4s]} as the *public* internet sees them (DNS-over-HTTPS, not the local resolver,
+    which on the target's own network may answer with internal addresses). None = lookup failed."""
+    import ipaddress
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .dns_recon import DNSLookupError, doh_query
+
+    def one(host: str) -> list[str] | None:
+        try:
+            answers = doh_query(host, "A")
+        except DNSLookupError:
+            return None
+        ips = []
+        for a in answers:  # answers may include CNAME targets; keep the addresses
+            try:
+                ips.append(str(ipaddress.ip_address(a)))
+            except ValueError:
+                pass
+        return ips
+
+    with ThreadPoolExecutor(workers) as ex:
+        return dict(zip(hosts, ex.map(one, hosts)))
+
+
+def enumerate_subdomains(domain: str, resolve_limit: int = 60) -> dict:
     names = fetch_ct_names(domain)
     hosts = classify(names, domain)
-    return {"count": len(hosts), "hosts": hosts, "interesting": [h for h in hosts if h["tags"]]}
+    interesting = [h for h in hosts if h["tags"]]
+    resolved = resolve_public([h["host"] for h in interesting[:resolve_limit]])
+    import ipaddress
+
+    for h in interesting[:resolve_limit]:
+        ips = resolved.get(h["host"])
+        h["ips"] = ips
+        h["live"] = None if ips is None else bool(ips)  # None = unknown (lookup failed)
+        h["private_ips"] = [ip for ip in ips or [] if not ipaddress.ip_address(ip).is_global]
+    return {"count": len(hosts), "hosts": hosts, "interesting": interesting,
+            "live": sum(1 for h in interesting if h.get("live")),
+            "stale": sum(1 for h in interesting if h.get("live") is False)}

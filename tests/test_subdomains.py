@@ -43,3 +43,19 @@ def test_subdomain_finding():
                             {"host": "mail.x.edu", "tags": ["mail"]}]}
     f = [x for x in baseline_findings({"subdomains": subs}) if x["category"] == "infrastructure"]
     assert len(f) == 1 and f[0]["severity"] == "medium" and "vpn.x.edu" in f[0]["evidence"]
+
+
+def test_enumerate_marks_live_stale_and_private(monkeypatch):
+    monkeypatch.setattr(sd, "fetch_ct_names", lambda d: {"vpn.x.edu", "dev.x.edu", "sso.x.edu", "www.x.edu"})
+    monkeypatch.setattr(sd, "resolve_public", lambda hosts, workers=8: {
+        "vpn.x.edu": ["136.176.0.10"], "dev.x.edu": [], "sso.x.edu": ["10.1.2.3"]})
+    r = sd.enumerate_subdomains("x.edu")
+    by = {h["host"]: h for h in r["interesting"]}
+    assert by["vpn.x.edu"]["live"] is True and by["dev.x.edu"]["live"] is False
+    assert by["sso.x.edu"]["private_ips"] == ["10.1.2.3"] and r["live"] == 2 and r["stale"] == 1
+
+    from osint.analysis import baseline_findings
+
+    titles = {f["title"]: f for f in baseline_findings({"subdomains": r})}
+    assert "dev.x.edu" not in titles["Sensitive hostnames listed in Certificate Transparency logs"]["evidence"]
+    assert "sso.x.edu -> 10.1.2.3" in titles["Public DNS reveals internal IP addresses"]["evidence"]

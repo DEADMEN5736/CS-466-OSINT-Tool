@@ -368,7 +368,18 @@ def baseline_findings(state: dict) -> list[dict]:
             })
     subs = state.get("subdomains") or {}
     by_tag: dict[str, list[str]] = {}
+    leaked = [h for h in subs.get("interesting", []) if h.get("private_ips")]
+    if leaked:
+        out.append({
+            "title": "Public DNS reveals internal IP addresses",
+            "severity": "low", "category": "infrastructure", "source": "automated check",
+            "evidence": "; ".join(f"{h['host']} -> {', '.join(h['private_ips'])}" for h in leaked[:8]),
+            "recommendation": "Serve internal records only from internal DNS (split-horizon); public records "
+                              "with private addresses map out the internal network for an attacker.",
+        })
     for h in subs.get("interesting", []):
+        if h.get("live") is False:  # certificate name that no longer resolves publicly: stale, skip
+            continue
         for t in h["tags"]:
             by_tag.setdefault(t, []).append(h["host"])
     exposed = {t: hosts for t, hosts in by_tag.items()

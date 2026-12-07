@@ -205,8 +205,10 @@ with report_tab:
             subs = result.get("subdomains") or {}
             st.subheader(f"Subdomains from Certificate Transparency ({subs.get('count', 0)})")
             if subs.get("hosts"):
-                st.dataframe(pd.DataFrame([{"host": h["host"], "why interesting": ", ".join(h["tags"])}
-                                           for h in subs["hosts"]]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame([{"host": h["host"], "why interesting": ", ".join(h["tags"]),
+                                            "public IPs": ", ".join(h.get("ips") or []),
+                                            "live": h.get("live")} for h in subs["hosts"]]),
+                             use_container_width=True, hide_index=True)
             else:
                 st.write("Not available: crt.sh was unreachable, or this saved run predates the lookup."
                          if "subdomains" not in result or result.get("subdomains") == {} else "No certificates found.")

@@ -194,7 +194,7 @@ class ScopedFetcher:
         return list(rp.site_maps() or []) if rp else []
 
     # -- fetching --
-    def get(self, url: str) -> requests.Response:
+    def get(self, url: str, timeout: float | None = None) -> requests.Response:
         if not in_scope(url, self.scope_domain):
             raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
         if not self.robots_allows(url):
@@ -207,7 +207,7 @@ class ScopedFetcher:
             return _cached_response(meta, body)
         self._throttle()
         try:
-            r = self.session.get(url, timeout=SETTINGS.request_timeout, stream=True, allow_redirects=True)
+            r = self.session.get(url, timeout=timeout or SETTINGS.request_timeout, stream=True, allow_redirects=True)
             r.raise_for_status()
         except requests.RequestException as e:
             if isinstance(e, (requests.Timeout, requests.HTTPError)):  # don't retry these again for a while
@@ -299,10 +299,14 @@ def score_url(url: str, keywords: dict[str, int]) -> int:
 def pick_diverse(urls: list[tuple[int, str]], limit: int, per_section: int = 3) -> list[str]:
     """Highest-scoring URLs, but at most `per_section` from the same parent folder,
     so 800 near-identical profile pages don't crowd out everything else."""
-    chosen, counts = [], {}
+    chosen, counts, seen = [], {}, set()
     for score, url in sorted(urls, key=lambda x: (-x[0], len(x[1]))):
         if score <= 0:
             break
+        key = url.rstrip("/").lower()  # /about/leadership and /about/leadership/ are one page
+        if key in seen:
+            continue
+        seen.add(key)
         parent = urlparse(url).netloc + "/".join(urlparse(url).path.rstrip("/").split("/")[:-1])
         if counts.get(parent, 0) >= per_section:
             continue
@@ -324,17 +328,38 @@ LISTING_SEGMENTS = {"staff", "faculty", "team", "our-team", "directory", "people
 def profile_folders(urls, min_siblings: int = 15) -> set[str]:
     """Folders that look like one-page-per-person collections (e.g. /faculty-staff/<name>/).
 
-    A folder qualifies when it holds many single-segment children whose slugs look like names
-    (2-4 alphabetic words, no digits)."""
+    A folder qualifies when it holds many children whose slugs look like names (2-4 alphabetic
+    words, no digits) AND those children are leaves (people pages have no sub-pages, whereas
+    /academics/computer-science/ does). Unless the folder name itself hints at people, the slug
+    words must also be varied: surnames rarely repeat, program names repeat 'science', 'studies'."""
     from collections import Counter
 
-    counts: Counter[str] = Counter()
+    children: dict[str, set[str]] = {}
+    paths = set()
     for u in urls:
         p = urlparse(u)
-        segs = [s for s in p.path.split("/") if s]
-        if len(segs) >= 2 and re.fullmatch(r"[a-z]+(?:-[a-z]+){1,3}", segs[-1].lower()):
-            counts[p.netloc + "/" + "/".join(segs[:-1])] += 1
-    return {folder for folder, n in counts.items() if n >= min_siblings}
+        segs = [s for s in p.path.lower().split("/") if s]
+        paths.add(p.netloc + "/" + "/".join(segs))
+        if len(segs) >= 2 and re.fullmatch(r"[a-z]+(?:-[a-z]+){1,3}", segs[-1]):
+            children.setdefault(p.netloc + "/" + "/".join(segs[:-1]), set()).add(segs[-1])
+    parents = {path.rsplit("/", 1)[0] for path in paths}
+    out = set()
+    for folder, slugs in children.items():
+        if len(slugs) < min_siblings:
+            continue
+        with_subpages = sum(1 for s in slugs if f"{folder}/{s}" in parents)
+        if with_subpages > 0.1 * len(slugs):
+            continue
+        hinted = any(h in folder.rsplit("/", 1)[-1] for h in PROFILE_FOLDER_HINTS)
+        words = Counter(w for s in slugs for w in set(s.split("-")))
+        if not hinted and words.most_common(1)[0][1] > 0.1 * len(slugs):
+            continue
+        out.add(folder)
+    return out
+
+
+PROFILE_FOLDER_HINTS = ("faculty", "staff", "people", "profile", "directory", "team", "bio", "person", "expert",
+                        "employee", "member")
 
 
 def people_page_score(url: str, folders: set[str]) -> int:
@@ -348,4 +373,6 @@ def people_page_score(url: str, folders: set[str]) -> int:
         return 1 if score > 0 else 0  # last resort: only used when no listing page is available
     if segs and segs[-1] in LISTING_SEGMENTS:
         score += 4
+    elif segs and segs[-1].count("-") >= 4:  # 'faculty-and-staff-united-way-campaign' is an article, not a list
+        score -= 2
     return score

@@ -464,3 +464,18 @@ def test_attribution_shared_surname_uses_first_name():
     assert attribute_contacts("Kirstin Hillenburg Lake", "khillenburg@x.edu", "(309) 677-2396", page, names) == \
         ("khillenburg@x.edu", "(309) 677-2396")
     assert attribute_contacts("Kim Lake", None, "(309) 677-2396", page, names)[1] is None
+
+
+def test_profile_folders_rejects_program_sections_and_dedupes_slashes():
+    from osint.tools.crawler import pick_diverse, profile_folders
+
+    programs = ["computer-science", "data-science", "political-science", "social-studies", "religious-studies",
+                "art-history", "film-studies", "health-science", "game-design", "music-business",
+                "sports-communication", "civil-engineering", "food-science", "family-studies", "public-health",
+                "animal-science"]
+    urls = [f"https://x.edu/academics/{p}/" for p in programs]
+    urls += [f"https://x.edu/academics/{p}/faculty/" for p in programs[:8]]     # sections have sub-pages
+    urls += [f"https://x.edu/catalog/{p}" for p in programs]                     # leaves, but repeated words
+    assert profile_folders(urls) == set()
+    assert pick_diverse([(5, "https://x.edu/about/leadership"), (5, "https://x.edu/about/leadership/")], 5) == \
+        ["https://x.edu/about/leadership"]

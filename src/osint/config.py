@@ -23,6 +23,8 @@ class Settings:
     max_pages: int = int(os.getenv("OSINT_MAX_PAGES", "15"))
     request_delay: float = float(os.getenv("OSINT_REQUEST_DELAY", "1.0"))
     request_timeout: float = float(os.getenv("OSINT_REQUEST_TIMEOUT", "30"))
+    # Dynamically generated sitemaps (e.g. WordPress/Yoast) can take 40 s+ to start; cached after.
+    sitemap_timeout: float = float(os.getenv("OSINT_SITEMAP_TIMEOUT", "120"))
     max_page_chars: int = int(os.getenv("OSINT_MAX_PAGE_CHARS", "6000"))
     max_profiles: int = int(os.getenv("OSINT_MAX_PROFILES", "20"))
     max_pdf_pages: int = int(os.getenv("OSINT_MAX_PDF_PAGES", "15"))

@@ -287,7 +287,7 @@ def discover(state: ReconState) -> dict:
         while queue and fetched < 5:
             sm = queue.pop(0)
             try:
-                children, pages = parse_sitemap(fetcher.get(sm).text)
+                children, pages = parse_sitemap(fetcher.get(sm, timeout=SETTINGS.sitemap_timeout).text)
             except (FetchError, OutOfScopeError) as e:
                 errors.append(f"Sitemap skipped: {e}")
                 continue

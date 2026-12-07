@@ -148,6 +148,7 @@ python -m pytest -q
 | `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
 | `OSINT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Local embedding model for RAG (downloaded once, about 90 MB) |
 | `OSINT_MAX_PROFILES` | `20` | Profile pages followed for enrichment |
+| `OSINT_SITEMAP_TIMEOUT` | `120` | Read timeout for sitemaps, which are often generated on the fly (Bradley's takes ~43 s; cached for 24 h after) |
 | `OSINT_TPM` | `7000` | Client-side token budget per model per minute (Groq free tier is 8k) |
 | `OSINT_CACHE_HOURS` | `24` | On-disk HTTP cache for target pages (`output/cache`); timeouts and errors are remembered for 1 h. `0` disables it |
 | `OSINT_SPILLOVER_SECONDS` | `8` | Use the fallback model instead of waiting longer than this |

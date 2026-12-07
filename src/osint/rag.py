@@ -20,6 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_core.tools import tool
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.errors import GraphRecursionError
@@ -37,12 +38,60 @@ class RagError(RuntimeError):
     pass
 
 
+class CachedEmbeddings(Embeddings):
+    """LangChain Embeddings wrapper that caches document vectors in SQLite, keyed by sha1(model + text).
+
+    Most of a run's chunks (handbook PDFs) are identical to the previous run's, so re-embedding
+    them on CPU is wasted time. Query embeddings are not cached (one short text per question).
+    """
+
+    def __init__(self, inner, path: Path, namespace: str):
+        import sqlite3
+
+        self.inner, self.path, self.ns = inner, Path(path), namespace
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS vec (key TEXT PRIMARY KEY, v BLOB)")
+        self.hits = self.misses = 0
+
+    def _key(self, text: str) -> str:
+        import hashlib
+
+        return hashlib.sha1((self.ns + "\0" + text).encode("utf-8")).hexdigest()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        import sqlite3
+        from array import array
+
+        keys = [self._key(t) for t in texts]
+        found: dict[str, list[float]] = {}
+        with sqlite3.connect(self.path) as db:
+            for i in range(0, len(keys), 500):
+                batch = keys[i:i + 500]
+                rows = db.execute(f"SELECT key, v FROM vec WHERE key IN ({','.join('?' * len(batch))})", batch)
+                found.update({k: array("f", v).tolist() for k, v in rows})
+        missing = [i for i, k in enumerate(keys) if k not in found]
+        self.hits += len(texts) - len(missing)
+        self.misses += len(missing)
+        if missing:
+            vectors = self.inner.embed_documents([texts[i] for i in missing])
+            with sqlite3.connect(self.path) as db:
+                db.executemany("INSERT OR REPLACE INTO vec VALUES (?, ?)",
+                               [(keys[i], array("f", v).tobytes()) for i, v in zip(missing, vectors)])
+            found.update({keys[i]: list(v) for i, v in zip(missing, vectors)})
+        return [found[k] for k in keys]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.inner.embed_query(text)
+
+
 @lru_cache(maxsize=1)
 def _embeddings():
     from langchain_huggingface import HuggingFaceEmbeddings
 
     # Small (~90 MB), CPU-friendly; downloaded once from Hugging Face then cached.
-    return HuggingFaceEmbeddings(model_name=SETTINGS.embed_model, encode_kwargs={"normalize_embeddings": True})
+    inner = HuggingFaceEmbeddings(model_name=SETTINGS.embed_model, encode_kwargs={"normalize_embeddings": True})
+    return CachedEmbeddings(inner, SETTINGS.output_dir / "cache" / "embeddings.sqlite", SETTINGS.embed_model)
 
 
 _TOC_LINE = re.compile(r"(?:\.\s?){5,}\s*\d{1,4}\b")

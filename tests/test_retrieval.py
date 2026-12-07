@@ -50,3 +50,25 @@ def test_eval_scoring():
 
     assert score(["nothing", "Barbra Kerns, CIO", "x"], "barbra kerns") == (2, 0)
     assert score(["a", "b"], "zzz") == (None, 0)
+
+
+def test_cached_embeddings(tmp_path):
+    from osint.rag import CachedEmbeddings
+
+    class Inner:
+        calls = []
+
+        def embed_documents(self, texts):
+            self.calls.append(list(texts))
+            return [[float(len(t)), 0.5] for t in texts]
+
+        def embed_query(self, text):
+            return [1.0, 1.0]
+
+    e = CachedEmbeddings(Inner(), tmp_path / "e.sqlite", "model-a")
+    assert e.embed_documents(["aa", "bbb"]) == [[2.0, 0.5], [3.0, 0.5]]
+    assert e.embed_documents(["bbb", "cccc", "aa"]) == [[3.0, 0.5], [4.0, 0.5], [2.0, 0.5]]
+    assert Inner.calls == [["aa", "bbb"], ["cccc"]] and e.hits == 2 and e.misses == 3
+    other = CachedEmbeddings(Inner(), tmp_path / "e.sqlite", "model-b")       # other model: separate keys
+    other.embed_documents(["aa"])
+    assert Inner.calls[-1] == ["aa"]

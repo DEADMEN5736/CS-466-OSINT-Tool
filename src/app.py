@@ -122,7 +122,8 @@ with report_tab:
         with tabs[1]:
             df = pd.DataFrame(emps)
             if not df.empty:
-                cols = [c for c in ["photo_url", "name", "affiliation", "title", "department", "email", "phone",
+                cols = [c for c in ["photo_url", "name", "affiliation", "title", "department", "email",
+                                    "email_inferred", "phone",
                                     "location", "social_links", "source_url"] if c in df.columns]
                 df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
                 df = df.sort_values(["_outside", "name"]).drop(columns="_outside")
@@ -130,6 +131,8 @@ with report_tab:
                 "photo_url": st.column_config.ImageColumn("Photo", width="small"),
                 "social_links": st.column_config.ListColumn("Social links"),
                 "source_url": st.column_config.LinkColumn("Source"),
+                "email_inferred": st.column_config.TextColumn(
+                    "Inferred email", help="Guessed from the detected address pattern - not verified"),
             })
         with tabs[2]:
             st.dataframe(pd.DataFrame(result.get("role_contacts", [])), use_container_width=True, hide_index=True)

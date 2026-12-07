@@ -61,3 +61,22 @@ def test_normalize_phone():
     assert normalize_phone("(800) 327-7886, (309) 677-3156") == "(800) 327-7886, (309) 677-3156"
     assert normalize_phone("+44 20 7946 0958") == "+44 20 7946 0958"
     assert normalize_phone("  ") is None
+
+
+def test_infer_missing_emails():
+    from osint.analysis import infer_email_format, infer_missing_emails
+
+    known = [("Jane Doe", "jdoe@x.edu"), ("John Smith", "jsmith@x.edu"), ("Ann Lee", "alee@x.edu")]
+    fmt = infer_email_format(known)
+    people = [{"name": "Dr. Mary-Kate O'Neil"}, {"name": "Bob Ray", "email": "bob@x.edu"},
+              {"name": "Trustee Person", "affiliation": "affiliate"}]
+    assert infer_missing_emails(people, fmt) == [{"name": "Dr. Mary-Kate O'Neil", "email_inferred": "moneil@x.edu"}]
+
+
+def test_infer_missing_emails_refuses_weak_patterns():
+    from osint.analysis import infer_email_format, infer_missing_emails
+
+    weak = infer_email_format([("Jane Doe", "jdoe@x.edu"), ("John Smith", "john.smith@x.edu")])
+    assert infer_missing_emails([{"name": "Amy Bacon"}], weak) == []          # too few samples
+    mid = infer_email_format([("Amy Bacon", "akbacon@x.edu")] * 4)
+    assert infer_missing_emails([{"name": "Rob Lane"}], mid) == []            # needs a middle initial

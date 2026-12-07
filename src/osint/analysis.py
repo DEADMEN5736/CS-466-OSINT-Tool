@@ -150,3 +150,25 @@ def normalize_phone(phone: str | None) -> str | None:
         else:
             out.append(part)
     return ", ".join(dict.fromkeys(out)) or None
+
+
+def infer_missing_emails(people: list[dict], fmt: dict, min_confidence: float = 0.4, min_tested: int = 3) -> list[dict]:
+    """Apply the detected address pattern to people without a verified email.
+
+    Returns [{"name", "email_inferred"}] updates. Nothing is produced when the pattern is weak,
+    ambiguous (needs a middle initial) or unknown - a wrong guess is worse than no guess.
+    """
+    pattern, domain = fmt.get("pattern"), fmt.get("domain")
+    if (pattern not in PATTERNS or not domain or fmt.get("confidence", 0) < min_confidence
+            or fmt.get("tested", 0) < min_tested):
+        return []
+    out = []
+    for p in people:
+        if p.get("email") or p.get("affiliation", "employee") != "employee":
+            continue
+        parts = _name_parts(p.get("name", ""))
+        if not parts:
+            continue
+        first, last = (x.replace("-", "").replace("'", "") for x in parts)
+        out.append({"name": p["name"], "email_inferred": f"{PATTERNS[pattern](first, last)}@{domain}"})
+    return out

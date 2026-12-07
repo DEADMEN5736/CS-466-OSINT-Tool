@@ -64,6 +64,7 @@ def write_report(state: dict, path: Path) -> Path:
         ("  employees", sum(1 for e in employees if e.get("affiliation", "employee") == "employee")),
         ("  affiliates / external", sum(1 for e in employees if e.get("affiliation", "employee") != "employee")),
         ("  with email", sum(1 for e in employees if e.get("email"))),
+        ("  with inferred email", sum(1 for e in employees if e.get("email_inferred"))),
         ("  with phone", sum(1 for e in employees if e.get("phone"))),
         ("  with photo", sum(1 for e in employees if e.get("photo_url"))),
         ("  with social profiles", sum(1 for e in employees if e.get("social_links"))),
@@ -89,13 +90,13 @@ def write_report(state: dict, path: Path) -> Path:
             c.alignment = WRAP
 
     _sheet(wb, "Employees",
-           ["Name", "Affiliation", "Title", "Department", "Email", "Phone", "Location", "Photo URL",
-            "Social links", "Source URL"],
+           ["Name", "Affiliation", "Title", "Department", "Email", "Inferred email (unverified)", "Phone",
+            "Location", "Photo URL", "Social links", "Source URL"],
            [[e.get("name"), e.get("affiliation", "employee"), e.get("title"), e.get("department"), e.get("email"),
-             e.get("phone"), e.get("location"), e.get("photo_url"), "\n".join(e.get("social_links") or []),
+             e.get("email_inferred"), e.get("phone"), e.get("location"), e.get("photo_url"), "\n".join(e.get("social_links") or []),
              e.get("source_url")]
             for e in sorted(employees, key=lambda e: (e.get("affiliation", "employee") != "employee", e["name"]))],
-           [26, 12, 32, 28, 30, 18, 22, 45, 45, 60])
+           [26, 12, 32, 28, 30, 30, 18, 22, 45, 45, 60])
 
     _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]

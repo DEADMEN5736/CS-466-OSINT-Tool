@@ -488,6 +488,7 @@ def summarize(state: ReconState) -> dict:
     employees = state.get("employees", [])
     pairs = [(e["name"], e["email"]) for e in employees if e.get("email")]
     fmt = analysis.infer_email_format(pairs)
+    inferred = analysis.infer_missing_emails(employees, fmt)
     docs = state.get("documents", [])
     depts = sorted({e["department"] for e in employees if e.get("department")})[:25]
     prompt = (
@@ -512,11 +513,16 @@ def summarize(state: ReconState) -> dict:
     except Exception as e:
         summary = ReconSummary(executive_summary=f"(LLM summary unavailable: {e})",
                                email_format=fmt.get("description")).model_dump()
-        return {"email_format": fmt, "summary": summary, "errors": [f"Summary LLM failed: {e}"],
+        return {"email_format": fmt, "summary": summary, "employees": inferred,
+                "errors": [f"Summary LLM failed: {e}"],
                 "log": ["Summary generation failed; using fallback."]}
     if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess
         summary["email_format"] = f"{fmt['description']} - {fmt['matches']}/{fmt['tested']} verified addresses"
-    return {"email_format": fmt, "summary": summary, "log": ["Executive summary written."]}
+    log = ["Executive summary written."]
+    if inferred:
+        log.append(f"Inferred {len(inferred)} likely email addresses from the {fmt['pattern']} pattern "
+                   f"(confidence {fmt['confidence']:.0%}); kept in a separate column.")
+    return {"email_format": fmt, "summary": summary, "employees": inferred, "log": log}
 
 
 def build_index(state: ReconState) -> dict:

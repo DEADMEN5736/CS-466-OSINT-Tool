@@ -28,3 +28,31 @@ def test_empty_app_renders():
     at.run()
     assert not at.exception
     assert any(b.label == "Run reconnaissance" for b in at.button)
+
+
+def _finished_run(tmp_path):
+    from osint.export import write_report
+    state = {
+        "status": "ok", "address": "1 Main St", "scope_domain": "x.edu",
+        "target": {"name": "X University", "website": "https://www.x.edu", "confidence": "high"},
+        "location": {"lat": 40.7, "lon": -89.6, "display_name": "1 Main St, Peoria"},
+        "employees": [
+            {"name": "Ann Lee", "title": "Director of Information Technology", "email": "alee@x.edu",
+             "phone": "309-555-1212", "photo_url": "https://www.x.edu/a.jpg", "source_url": "https://www.x.edu/it"},
+            {"name": "Bo Ng", "title": "Professor of Biology", "email_inferred": "bng@x.edu",
+             "source_url": "https://www.x.edu/bio"}],
+        "documents": [], "role_contacts": [], "org_socials": [], "pages_visited": [], "errors": [],
+        "summary": {"executive_summary": "Test.", "findings": [
+            {"title": "Predictable email address format", "severity": "medium", "category": "people exposure",
+             "evidence": "flast", "recommendation": "MFA", "source": "automated check"}]},
+    }
+    state["report_path"] = str(write_report(state, tmp_path / "r.xlsx"))
+    return state
+
+
+def test_finished_run_renders(tmp_path):
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["result"] = _finished_run(tmp_path)
+    at.run()
+    assert not at.exception
+    assert any("T1589.002" in m.value for m in at.markdown)          # ATT&CK link on the finding

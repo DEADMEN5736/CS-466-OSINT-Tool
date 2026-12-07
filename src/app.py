@@ -13,7 +13,7 @@ import streamlit as st
 from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
 from osint.llm import RESERVE_MODELS
-from osint.export import list_runs, load_run, write_report
+from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.attack import label as attack_label, map_finding
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
@@ -193,17 +193,24 @@ with report_tab:
             if not df.empty:
                 df["target"] = [None if e.get("affiliation", "employee") != "employee"
                                 else target_category(e.get("title"), e.get("department")) for e in emps]
+                exp = [person_exposure(e) for e in emps]
+                df["exposure"], df["exposure_score"] = [x[1] for x in exp], [x[0] for x in exp]
+                df["exposure_why"] = [", ".join(x[2]) for x in exp]
                 if st.checkbox(f"Only high-value targets ({int(df['target'].notna().sum())})",
                                help="IT/help desk, finance and payroll, HR, executives and their assistants"):
                     df = df[df["target"].notna()]
-                cols = [c for c in ["photo_url", "name", "target", "affiliation", "title", "department", "email",
+                cols = [c for c in ["photo_url", "name", "exposure", "exposure_score", "target", "affiliation", "title", "department", "email",
                                     "email_inferred", "phone",
-                                    "location", "social_links", "source_url"] if c in df.columns]
+                                    "location", "social_links", "exposure_why", "source_url"] if c in df.columns]
                 df = df[cols].assign(_outside=df.get("affiliation", "employee") != "employee")
-                df = df.sort_values(["_outside", "name"]).drop(columns="_outside")
+                df = df.sort_values(["_outside", "exposure_score", "name"],
+                                    ascending=[True, False, True]).drop(columns="_outside")
             st.dataframe(df, use_container_width=True, hide_index=True, column_config={
                 "photo_url": st.column_config.ImageColumn("Photo", width="small"),
                 "target": st.column_config.TextColumn("High-value target"),
+                "exposure": st.column_config.TextColumn("Exposure", help="High >= 60, Medium >= 35"),
+                "exposure_score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"),
+                "exposure_why": st.column_config.TextColumn("Why exposed"),
                 "social_links": st.column_config.ListColumn("Social links"),
                 "source_url": st.column_config.LinkColumn("Source"),
                 "email_inferred": st.column_config.TextColumn(

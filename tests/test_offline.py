@@ -727,3 +727,15 @@ def test_llm_cache(tmp_path, monkeypatch):
     other = llm.invoke_structured(TargetCompany, "different prompt")
     assert len(calls) == 2 and first == again and other.name
     assert llm.USAGE.cached >= 1 and "reused from the LLM cache" in llm.USAGE.describe()
+
+
+def test_exposure_score_is_explainable():
+    from osint.analysis import exposure_score
+    it = {"name": "Ann Lee", "title": "Director of Information Technology", "email": "alee@x.edu",
+          "phone": "309-555-1212", "photo_url": "https://x.edu/a.jpg"}
+    score, level, why = exposure_score(it)
+    assert (score, level) == (80, "High") and "direct phone" in why and any("high-value" in r for r in why)
+    assert exposure_score({"name": "Bo Ng", "email_inferred": "bng@x.edu"})[:2] == (10, "Low")
+    assert exposure_score({**it, "social_links": ["a"]}, manages=4)[0] == 100            # capped
+    trustee = {**it, "affiliation": "trustee"}                                             # not an employee role
+    assert not any("high-value" in r for r in exposure_score(trustee)[2])

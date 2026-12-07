@@ -135,6 +135,43 @@ def high_value_targets(people: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
+EXPOSURE_WEIGHTS = {
+    "email": 25,           # verified address on a public page: phishing-ready
+    "email_inferred": 10,  # guessable from the format: still reachable, less certain
+    "phone": 20,           # direct line: vishing / pretext calls
+    "photo": 10,           # face for impersonation and physical pretexts
+    "social": 10,          # extra channel and personal context
+    "role": 25,            # high-value role (IT, finance, HR, executive...)
+    "manages": 10,         # others report to them (org chart): approvals carry weight
+}
+
+
+def exposure_score(person: dict, manages: int = 0) -> tuple[int, str, list[str]]:
+    """(0-100 score, High/Medium/Low, reasons) for how attractive and reachable a person is.
+
+    Deterministic and explainable: each signal adds a fixed weight, listed in `reasons`.
+    """
+    parts: list[tuple[str, int]] = []
+    if person.get("email"):
+        parts.append(("verified email", EXPOSURE_WEIGHTS["email"]))
+    elif person.get("email_inferred"):
+        parts.append(("guessable email", EXPOSURE_WEIGHTS["email_inferred"]))
+    if person.get("phone"):
+        parts.append(("direct phone", EXPOSURE_WEIGHTS["phone"]))
+    if person.get("photo_url"):
+        parts.append(("photo", EXPOSURE_WEIGHTS["photo"]))
+    if person.get("social_links"):
+        parts.append(("social profile", EXPOSURE_WEIGHTS["social"]))
+    if person.get("affiliation", "employee") == "employee" and (
+            cat := target_category(person.get("title"), person.get("department"))):
+        parts.append((f"high-value role ({cat})", EXPOSURE_WEIGHTS["role"]))
+    if manages:
+        parts.append((f"manages {manages}", EXPOSURE_WEIGHTS["manages"]))
+    score = min(100, sum(w for _, w in parts))
+    level = "High" if score >= 60 else "Medium" if score >= 35 else "Low"
+    return score, level, [r for r, _ in parts]
+
+
 def _positions(pattern: str, text: str) -> list[int]:
     return [m.start() for m in re.finditer(pattern, text)]
 

@@ -8,7 +8,7 @@ and everything collected is indexed for **RAG**, so you can ask a conversational
 
 This automates the first phase of a penetration test, reconnaissance, which is normally hours of manual browsing.
 
-> ⚠️ **Authorized use only.** Run this only against organizations you have permission to assess. The tool is passive: it reads public pages, honors `robots.txt`, rate-limits itself, and refuses to leave the target's domain.
+> ⚠️ **Authorized use only.** Run this only against organizations you have permission to assess. The tool is passive: it reads public pages, honors `robots.txt` per RFC 9309 (an unreachable robots.txt means *stay out*), rate-limits itself, and refuses to leave the target's domain.
 
 ---
 

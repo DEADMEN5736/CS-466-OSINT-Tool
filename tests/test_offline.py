@@ -618,3 +618,33 @@ def test_name_headings_and_recall_retry(monkeypatch):
     out = graph.extract_people({"target": {"name": "X"}, "scope_domain": "x.edu", "people_urls": ["https://x.edu/team"]})
     assert len(calls) == 2 and len(out["employees"]) == 7
     assert any(line.startswith("Recall check re-asked") for line in out["log"])
+
+
+def test_robots_txt_follows_rfc9309(tmp_path, monkeypatch):
+    from osint.tools.crawler import FetchError
+
+    def robots(status=None, exc=None, body=""):
+        def responder(url, requests, io):
+            if exc:
+                raise exc(requests)
+            r = requests.Response()
+            r.status_code, r.url, r._content = status, url, body.encode()
+            return r
+        return responder
+
+    cases = [(robots(503), False), (robots(exc=lambda rq: rq.ConnectionError("reset")), False),
+             (robots(404), True), (robots(200, body="User-agent: *\nDisallow: /private/"), True)]
+    for responder, allowed in cases:
+        f, _ = _fake_fetcher(tmp_path, monkeypatch, responder)
+        f._robots.clear()
+        assert f.robots_allows("https://www.x.edu/staff") is allowed
+    f, _ = _fake_fetcher(tmp_path, monkeypatch, robots(200, body="User-agent: *\nDisallow: /private/"))
+    f._robots.clear()
+    assert not f.robots_allows("https://www.x.edu/private/hr")
+    f, _ = _fake_fetcher(tmp_path, monkeypatch, robots(503))
+    f._robots.clear()
+    try:
+        f.get("https://www.x.edu/staff")
+        raise AssertionError("should be blocked")
+    except FetchError as e:
+        assert "RFC 9309" in str(e)

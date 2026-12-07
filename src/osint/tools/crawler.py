@@ -157,6 +157,7 @@ class ScopedFetcher:
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": SETTINGS.user_agent})
         self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self.robots_notes: dict[str, str] = {}  # why a site is treated as disallowed
         self._lock = threading.Lock()
         self._last_request = 0.0
         self.requests_made = 0
@@ -175,13 +176,20 @@ class ScopedFetcher:
         p = urlparse(url)
         root = f"{p.scheme}://{p.netloc}"
         if root not in self._robots:
+            # RFC 9309: 2xx -> obey the rules; 4xx -> no robots.txt, crawl allowed; 5xx or a network
+            # error -> robots.txt is *unreachable*, and the crawler MUST assume complete disallow.
             rp = urllib.robotparser.RobotFileParser()
             try:
                 self._throttle()
                 r = self.session.get(root + "/robots.txt", timeout=SETTINGS.request_timeout)
-                rp.parse(r.text.splitlines() if r.status_code == 200 else [])
-            except requests.RequestException:
-                rp.parse([])  # unreachable robots.txt -> treat as no restrictions
+                if r.status_code >= 500:
+                    rp.disallow_all = True
+                    self.robots_notes[root] = f"robots.txt unreachable (HTTP {r.status_code}): site treated as disallowed (RFC 9309)"
+                else:
+                    rp.parse(r.text.splitlines() if 200 <= r.status_code < 300 else [])
+            except requests.RequestException as e:
+                rp.disallow_all = True
+                self.robots_notes[root] = f"robots.txt unreachable ({type(e).__name__}): site treated as disallowed (RFC 9309)"
             self._robots[root] = rp
         rp = self._robots[root]
         return rp.can_fetch(SETTINGS.user_agent, url) if rp else True
@@ -198,7 +206,9 @@ class ScopedFetcher:
         if not in_scope(url, self.scope_domain):
             raise OutOfScopeError(f"Blocked out-of-scope URL: {url} (scope: *.{self.scope_domain})")
         if not self.robots_allows(url):
-            raise FetchError(f"Disallowed by robots.txt: {url}")
+            p = urlparse(url)
+            note = self.robots_notes.get(f"{p.scheme}://{p.netloc}")
+            raise FetchError(f"Disallowed by robots.txt: {url}" + (f" - {note}" if note else ""))
         cached = self.cache.get(url)
         if cached:
             meta, body = cached

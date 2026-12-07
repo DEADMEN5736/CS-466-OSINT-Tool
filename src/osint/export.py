@@ -154,6 +154,14 @@ def write_report(state: dict, path: Path) -> Path:
             row[0].font = Font(bold=True, color="FFFFFF")
 
     scored = [(e, *person_exposure(e)) for e in employees]
+    if state.get("pretexts"):
+        _sheet(wb, "Pretext Risks", ["Group", "Likelihood", "People (reachable)", "Likely scenario",
+                                     "Why it would be credible", "Defenses / training", "MITRE ATT&CK"],
+               [[p["group"], p["likelihood"].upper(), f"{p['people']} ({p['reachable']})", p["scenario"],
+                 "\n".join(f"• {e}" for e in p["evidence"]), "\n".join(f"• {d}" for d in p["defenses"]),
+                 "\n".join(attack_label(t) for t in p["attack"])] for p in state["pretexts"]],
+               [22, 11, 14, 50, 60, 60, 40])
+
     _sheet(wb, "Employees",
            ["Name", "Affiliation", "Exposure", "Exposure score", "Why exposed", "High-value target", "Title",
             "Department", "Email", "Inferred email (unverified)", "Phone", "Location", "Photo URL", "Social links",

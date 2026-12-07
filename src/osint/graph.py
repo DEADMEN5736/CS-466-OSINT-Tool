@@ -40,6 +40,7 @@ from .config import SETTINGS, ConfigError, require_keys
 from .export import save_run, write_report
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
+from .pretext import pretext_risks
 from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
@@ -115,6 +116,7 @@ class ReconState(TypedDict, total=False):
     injection_hits: Annotated[list[dict], operator.add]
     audit: list[dict]  # every network request of the run (osint/audit.py)
     audit_summary: dict
+    pretexts: list[dict]  # defensive social-engineering scenario analysis (osint/pretext.py)
     redacted_report_path: str | None  # shareable copy with contact details masked
     timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
     log: Annotated[list[str], operator.add]
@@ -764,7 +766,10 @@ def summarize(state: ReconState) -> dict:
     if inferred:
         log.append(f"Inferred {len(inferred)} likely email addresses from the {fmt['pattern']} pattern "
                    f"(confidence {fmt['confidence']:.0%}); kept in a separate column.")
-    return {"email_format": fmt, "summary": summary, "employees": inferred, "log": log}
+    pretexts = pretext_risks({**state, "email_format": fmt})
+    if pretexts:
+        log.append("Pretext risks: " + ", ".join(f"{p['group']} ({p['likelihood']})" for p in pretexts))
+    return {"email_format": fmt, "summary": summary, "employees": inferred, "log": log, "pretexts": pretexts}
 
 
 _TITLE_STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "as", "is", "are", "by", "with",

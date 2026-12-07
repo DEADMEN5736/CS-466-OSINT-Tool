@@ -187,6 +187,15 @@ with report_tab:
             if result.get("llm_usage"):
                 st.caption("🤖 " + result["llm_usage"])
             icons = {"critical": "🟥", "high": "🔴", "medium": "🟠", "low": "🟡", "info": "⚪"}
+            if result.get("pretexts"):
+                st.subheader("Pretext risks (for awareness training)")
+                for p in result["pretexts"]:
+                    with st.expander(f"{icons.get(p['likelihood'], '')} {p['group']} — likelihood "
+                                     f"{p['likelihood']}, {p['reachable']} of {p['people']} reachable"):
+                        st.markdown(f"**Likely scenario:** {p['scenario']}")
+                        st.markdown("**Why it would be credible:**\n" + "\n".join(f"- {e}" for e in p["evidence"]))
+                        st.markdown("**Defenses:**\n" + "\n".join(f"- {d}" for d in p["defenses"]))
+                        st.caption("ATT&CK: " + ", ".join(attack_label(t) for t in p["attack"]))
             if s.get("findings"):
                 st.subheader(f"Findings ({len(s['findings'])})")
             for f in s.get("findings", []):

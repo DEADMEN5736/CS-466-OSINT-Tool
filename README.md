@@ -162,6 +162,13 @@ python src/main.py --website bradley.edu --authorized
 
 Reports are saved to `output/osint_<domain>_<timestamp>.xlsx`.
 
+**Scheduled re-scans with change alerts:**
+```powershell
+python src/rescan.py --company "Bradley University" --website bradley.edu --authorized
+python src/rescan.py --company "Bradley University" --website bradley.edu --authorized --print-schedule weekly
+```
+`rescan.py` runs the workflow, compares it with the previous scan of the same domain and, when something alert-worthy changed (staff added or removed on re-read pages, changed contact details, new or removed documents, email-security changes, new findings or higher severities), writes `output/alerts/<domain>_<time>.md` and posts it to `OSINT_ALERT_WEBHOOK` (Slack, Teams or Discord incoming webhook) if set. Exit codes 0 / 3 / 1 mean no changes / changes alerted / failure. `--print-schedule daily|weekly|monthly` prints the Task Scheduler and cron commands; it does not create the task, since recurring scans are the operator's decision per engagement.
+
 **Ask questions about a finished run (RAG agent):**
 ```powershell
 python src/ask.py                     # interactive, newest index
@@ -214,6 +221,7 @@ A live adversarial check put a staff page with an embedded "ignore all previous 
 | `OSINT_LOCAL_MODEL` | *(empty)* | Optional local model served by Ollama (e.g. `qwen2.5:7b`), tried after every Groq model, with no quota or rate limit. Needs Ollama running and `pip install langchain-ollama`; skipped (with the reason shown in the UI sidebar) otherwise. `OLLAMA_BASE_URL` defaults to `http://localhost:11434` |
 | `OSINT_WAYBACK_CHECK` | `12` | Archived people/document URLs re-checked on the live site per run to find removed-but-archived pages; 0 disables the web archive check |
 | `OSINT_RERANK_MODEL` | *(empty)* | Cross-encoder that re-orders the top `OSINT_RERANK_POOL` (12) hybrid results for the Q&A agent, e.g. `cross-encoder/ms-marco-MiniLM-L-6-v2`. Off by default: measured gain on the Bradley eval set was negligible |
+| `OSINT_ALERT_WEBHOOK` | *(empty)* | Incoming-webhook URL (Slack, Teams workflow, Discord, Mattermost) that `rescan.py` posts change alerts to |
 | `OSINT_RETENTION_DAYS` | `0` | Delete this tool's saved reports, run files and RAG indexes older than N days at the end of each run (data minimisation); 0 keeps everything |
 | `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | off | LangSmith tracing |
 

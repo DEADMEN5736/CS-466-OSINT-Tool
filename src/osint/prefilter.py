@@ -90,6 +90,34 @@ def focus_people_text(text: str, budget: int) -> str:
     return focus(text, budget, people_score)
 
 
+def people_windows(text: str, budget: int, max_windows: int = 4) -> list[str]:
+    """Long people pages split into consecutive windows of ~`budget` characters for separate LLM calls.
+
+    A page that fits (or nearly fits) gives one focused window, exactly as before. A big directory is
+    first focused to its people-dense parts (up to `max_windows` x `budget`), then cut at piece
+    boundaries; each window repeats the previous window's last piece, so a person's card split by
+    the cut is still seen whole once. Link hints go with the first window only.
+    """
+    body, sep, hints = text.partition("\n[links on page:")
+    hints = (sep + hints)[:1500] if sep else ""
+    if max_windows <= 1 or len(body) <= budget * 1.15:
+        return [focus_people_text(text, budget)]
+    focused = focus(body, budget * max_windows, people_score)
+    pieces = _pieces(focused)
+    windows, cur, size = [], [], 0
+    for piece in pieces:
+        if cur and size + len(piece) + 1 > budget:
+            windows.append(" ".join(cur))
+            cur, size = [cur[-1]], len(cur[-1]) + 1  # overlap one piece
+        cur.append(piece)
+        size += len(piece) + 1
+    if cur and (not windows or len(cur) > 1):
+        windows.append(" ".join(cur))
+    windows = windows[:max_windows]
+    windows[0] += hints
+    return windows
+
+
 def focus_document_text(text: str, budget: int) -> str:
     return focus(text, budget, security_score)
 

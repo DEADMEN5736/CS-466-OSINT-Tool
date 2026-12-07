@@ -794,3 +794,30 @@ def test_extract_people_runs_llm_calls_in_parallel_in_crawl_order(monkeypatch):
     assert [v["url"] for v in out["pages_visited"]] == urls       # log stays in crawl order
     assert [v["status"] for v in out["pages_visited"]] == ["ok", "ok", "llm error", "ok"]
     assert [e["name"] for e in out["employees"]] == ["Ann Lee", "Bo Diaz", "Di Wong"]
+
+
+def test_extract_page_merges_windows_and_retries_on_the_right_one(monkeypatch):
+    from osint import graph
+    from osint.models import Employee, PageExtraction, RoleContact
+    from osint.tools.crawler import FetchedPage
+
+    names = ["Ann Lee", "Bo Diaz", "Cy Park", "Di Wong", "Ed Fox", "Fay Orr", "Gus Kim"]
+    page = FetchedPage(url="https://x.edu/dir", content_type="html", text="", links=[],
+                       html="".join(f"<h3>{n}</h3>" for n in names))
+    prompts = []
+
+    def fake(schema, prompt):
+        prompts.append(prompt)
+        if "RETRY" in prompt or "were not in your answer" in prompt:
+            return PageExtraction(employees=[Employee(name=n) for n in names])
+        if "WINDOW-ONE" in prompt:
+            return PageExtraction(employees=[Employee(name="Ann Lee")],
+                                  role_contacts=[RoleContact(label="Help desk", email="help@x.edu")])
+        return PageExtraction(employees=[Employee(name="Ann Lee"), Employee(name="Bo Diaz")],
+                              role_contacts=[RoleContact(label="Help desk", email="help@x.edu")])
+
+    monkeypatch.setattr(graph, "invoke_structured", fake)
+    result, note, errors = graph._extract_page("X", page, ["WINDOW-ONE Ann Lee", "WINDOW-TWO Cy Park Di Wong Ed Fox"])
+    assert [e.name for e in result.employees][:2] == ["Ann Lee", "Bo Diaz"] and len(result.role_contacts) == 1
+    assert len(result.employees) == 7 and "retry added 5" in note and not errors
+    assert "WINDOW-TWO" in prompts[-1]                               # retried on the window with the missing names

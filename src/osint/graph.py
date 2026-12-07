@@ -42,7 +42,7 @@ from .export import save_run, write_report
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
 from .docx_report import write_docx
-from .prefilter import focus_document_text, focus_people_text
+from .prefilter import focus_document_text, people_windows
 from .pretext import pretext_risks
 from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
@@ -584,20 +584,42 @@ List EVERY real person from the page, including advisory boards, trustees and af
 accordingly). Skip headings that are not people. Copy contact details only as written on the page."""
 
 
-def _extract_page(org: str, page, text: str) -> tuple[PageExtraction | None, str, list[str]]:
-    """LLM extraction for one page plus the recall retry: (result, recall note, errors). Thread-safe."""
+def _merge_extraction(result: PageExtraction, more: PageExtraction) -> None:
+    """Add people and role contacts from another window of the same page, skipping repeats."""
+    known = {analysis.person_key(e.name) for e in result.employees}
+    result.employees += [e for e in more.employees if analysis.person_key(e.name) not in known]
+    roles = {(r.label, r.email, r.phone) for r in result.role_contacts}
+    result.role_contacts += [r for r in more.role_contacts if (r.label, r.email, r.phone) not in roles]
+
+
+def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtraction | None, str, list[str]]:
+    """LLM extraction for one page (one call per text window) plus the recall retry:
+    (result, recall note, errors). Thread-safe."""
+    texts = [texts] if isinstance(texts, str) else texts
     errors: list[str] = []
-    try:
-        result: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
-            org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE))
-    except Exception as e:
-        return None, "", [f"LLM extraction failed on {page.url}: {e}"]
+    result: PageExtraction | None = None
+    for i, window in enumerate(texts):
+        try:
+            part: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
+                org=org, url=page.url, text=fence(window), note=UNTRUSTED_NOTE))
+        except Exception as e:
+            errors.append(f"LLM extraction failed on {page.url}" + (f" (part {i + 1}/{len(texts)})" if len(texts) > 1
+                                                                     else "") + f": {e}")
+            continue
+        if result is None:
+            result = part
+        else:
+            _merge_extraction(result, part)
+    if result is None:
+        return None, "", errors
     # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
     # with the names the page itself uses as card headings and retry once if most were dropped.
     note = ""
     expected = analysis.name_headings(page.html)
     missing = analysis.missed_names(expected, [e.name for e in result.employees])
     if len(missing) >= 5 and len(missing) > len(expected) / 2:
+        # re-ask on the window that holds most of the missing names
+        text = max(texts, key=lambda t: sum(1 for n in missing if n in t))
         try:
             retry: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
                 org=org, url=page.url, text=fence(text), note=UNTRUSTED_NOTE) + RECALL_HINT.format(
@@ -619,6 +641,7 @@ def extract_people(state: ReconState) -> dict:
     dropped = misattributed = students = 0
     injections: list[dict] = []
     recall_retries: list[str] = []
+    split_pages: list[str] = []
     seen: set[str] = set()
     urls = _budgeted(state.get("people_urls", []), state.get("people_backup", []))
     used = None
@@ -649,10 +672,13 @@ def extract_people(state: ReconState) -> dict:
         used = True
         injections += [{"url": page.url, "snippet": s} for s in scan(page.text)]
         corpus.append({"url": page.url, "title": page.url, "kind": "page", "text": page.text})
-        text = focus_people_text(page.text, SETTINGS.max_page_chars)  # people-dense parts first
+        # people-dense parts first; a big directory is split into several windows instead of cut short
+        texts = people_windows(page.text, SETTINGS.max_page_chars, SETTINGS.max_page_windows)
+        if len(texts) > 1:
+            split_pages.append(f"{page.url} ({len(texts)} parts)")
         slot = {"url": page.url, "purpose": "people", "status": "ok", "found": 0}
         visited.append(slot)  # keeps the crawl log in crawl order
-        jobs.append((page, pool.submit(_extract_page, org, page, text), slot))
+        jobs.append((page, pool.submit(_extract_page, org, page, texts), slot))
     pool.shutdown(wait=True)
     for page, future, slot in jobs:  # results in crawl order, so runs stay reproducible
         result, note, errs = future.result()
@@ -710,6 +736,8 @@ def extract_people(state: ReconState) -> dict:
         log.append(f"Attribution check removed {misattributed} email/phone value(s) the page lists under a different person.")
     if recall_retries:
         log.append("Recall check re-asked the LLM on " + "; ".join(recall_retries))
+    if split_pages:
+        log.append("Long pages read in parts: " + "; ".join(split_pages))
     if injections:
         log.append(f"Prompt-injection guard: {len(injections)} instruction-like passage(s) found on target pages "
                    "(fenced as data; reported as a finding).")

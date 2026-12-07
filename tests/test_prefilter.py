@@ -29,3 +29,30 @@ def test_people_focus_keeps_directory_and_link_hints():
 
 def test_no_signal_falls_back_to_start():
     assert focus_document_text(INTRO, 500) == INTRO[:500]
+
+
+def _directory(n: int) -> str:
+    first = ["Ann", "Bo", "Cy", "Di", "Ed", "Fay", "Gus", "Hal", "Ida", "Jo"]
+    last = ["Lee", "Ng", "Park", "Wu", "Fox", "Orr", "Diaz", "Kim", "Roe", "Shaw"]
+    return " ".join(f"{first[i % 10]} {last[(i // 10) % 10]}{'x' * (i // 100)} Program Coordinator, "
+                    f"Office of Things, p{i}@x.edu (309) 555-{1000 + i}." for i in range(n))
+
+
+def test_people_windows_short_page_is_one_window():
+    from osint.prefilter import focus_people_text, people_windows
+
+    text = _directory(20)
+    assert people_windows(text, 6000) == [focus_people_text(text, 6000)]
+
+
+def test_people_windows_split_a_big_directory_without_losing_people():
+    from osint.prefilter import people_windows
+
+    text = _directory(200) + "\n[links on page: /a /b]"        # ~16k characters
+    windows = people_windows(text, 6000, max_windows=4)
+    assert 2 <= len(windows) <= 4 and all(len(w) <= 6000 + 1500 for w in windows)
+    joined = " ".join(windows)
+    assert all(f"p{i}@x.edu" in joined for i in range(200))       # every person in some window
+    assert "[links on page:" in windows[0] and "[links on page:" not in windows[1]
+    assert windows[0].partition("[links on page:")[0].strip()[-40:] in windows[1]  # windows overlap
+    assert len(people_windows(text, 6000, max_windows=1)) == 1

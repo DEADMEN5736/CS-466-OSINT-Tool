@@ -167,7 +167,8 @@ def build_body(state: dict) -> str:
     parts.append(_p("Method and scope", "Heading1"))
     parts += [_bullet(x) for x in [
         "Sources: the organization's own website (crawled within scope, robots.txt honored, rate-limited), "
-        "OpenStreetMap, web search, public DNS, Certificate Transparency logs and the Internet Archive.",
+        "OpenStreetMap, web search, public DNS, Certificate Transparency logs and the Internet Archive; "
+        "for staff already found, the ORCID registry (by affiliation) and Gravatar (by hashed work email).",
         "No login pages, password guessing, scanning or contact with staff took place.",
         "Students, alumni and personal (non-work) accounts were excluded by design.",
         describe_audit(state["audit_summary"]) if state.get("audit_summary") else "Request audit not available.",

@@ -111,3 +111,19 @@ def test_map_and_gallery(tmp_path):
     at.run()
     assert not at.exception
     assert any("Exposure: High" in m.value for m in at.markdown)      # Ann Lee's gallery card
+
+
+def test_account_links_label_networks():
+    src = open(APP, encoding="utf-8").read()
+    # only the helper is needed: run its definition without starting the Streamlit script
+    start = src.index("NETWORK_LABELS = {")
+    end = src.index("def render_gallery(")
+    from urllib.parse import urlparse
+
+    from osint.media import classify_social
+    ns = {"classify_social": classify_social, "urlparse": urlparse}
+    exec(src[start:end], ns)
+    out = ns["account_links"](["https://orcid.org/0000-0001-9925-6388", "https://www.linkedin.com/in/jdoe",
+                               "https://karl.example.com/"])
+    assert out == ("[ORCID](https://orcid.org/0000-0001-9925-6388) · [LinkedIn](https://www.linkedin.com/in/jdoe)"
+                   " · [karl.example.com](https://karl.example.com/)")

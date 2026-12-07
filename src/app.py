@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import pandas as pd
 import streamlit as st
+from urllib.parse import urlparse
 
 from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
@@ -21,6 +22,7 @@ from osint.attack import label as attack_label, map_finding
 from osint.privacy import redact_state
 from osint.docx_report import write_docx
 from osint.orgchart import to_dot
+from osint.media import classify_social
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
 
@@ -97,6 +99,20 @@ def target_options(result: dict) -> list[tuple[str, str]]:
     return out[:6]
 
 
+NETWORK_LABELS = {"orcid": "ORCID", "github": "GitHub", "linkedin": "LinkedIn", "researchgate": "ResearchGate",
+                  "youtube": "YouTube", "tiktok": "TikTok", "x/twitter": "X", "google scholar": "Google Scholar"}
+
+
+def account_links(urls: list[str]) -> str:
+    """'[LinkedIn](...) · [ORCID](...)': each account labelled by its network."""
+    out = []
+    for url in urls:
+        kind = classify_social(url)
+        label = NETWORK_LABELS.get(kind[0], kind[0].title()) if kind else (urlparse(url).hostname or "link")
+        out.append(f"[{label}]({url})")
+    return " · ".join(out)
+
+
 def render_gallery(people: list[dict], per_row: int = 6) -> None:
     """Grid of people with a photo, most exposed first (shows what an attacker would recognise)."""
     with_photo = sorted((p for p in people if p.get("photo_url")), key=lambda p: -person_exposure(p)[0])
@@ -112,7 +128,9 @@ def render_gallery(people: list[dict], per_row: int = 6) -> None:
         for col, p in zip(cols, with_photo[start:start + per_row]):
             score, level, _ = person_exposure(p)
             col.image(p["photo_url"], use_container_width=True)
-            col.markdown(f"**{p['name']}**  \n{(p.get('title') or '')[:60]}  \nExposure: {level} ({score})")
+            links = account_links(p.get("social_links") or [])
+            col.markdown(f"**{p['name']}**  \n{(p.get('title') or '')[:60]}  \nExposure: {level} ({score})"
+                         + (f"  \n{links}" if links else ""))
 
 
 def _use_website(url: str) -> None:

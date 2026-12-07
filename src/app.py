@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
+from osint import llm as llm_mod
 from osint.llm import RESERVE_MODELS, local_status
 from osint.tools.render import render_status
 from osint.tools.crawler import scope_label
@@ -64,6 +65,11 @@ with st.sidebar:
                                        "crawled under the same rules as the main site. Up to 5.")
     max_pages = st.slider("Page budget", 4, 40, SETTINGS.max_pages,
                           help="Max pages fetched for extraction. Requests are rate-limited and honor robots.txt.")
+    no_llm = st.toggle("No-LLM mode", value=llm_mod.NO_LLM, key="no_llm",
+                       help="Make no LLM calls (e.g. when the Groq quota is spent): people are read from the "
+                            "pages' name cards, documents by keywords, and the summary is written from the data. "
+                            "Needs the in-scope website. Earlier LLM answers in the cache are still reused.")
+    llm_mod.NO_LLM = no_llm
     authorized = st.checkbox("I am authorized to assess this target")
     run = st.button("Run reconnaissance", type="primary", use_container_width=True)
     st.divider()

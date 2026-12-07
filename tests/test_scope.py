@@ -34,7 +34,7 @@ def test_parse_extra_domains_normalizes_and_rejects():
 
 
 def test_validate_input_carries_extra_domains(monkeypatch):
-    monkeypatch.setattr(graph, "require_keys", lambda: None)
+    monkeypatch.setattr(graph, "require_keys", lambda **k: None)
     out = graph.validate_input({"website": "https://www.bradley.edu", "authorized": True,
                                 "extra_domains": "bradleybraves.com"})
     assert out["status"] == "ok" and out["extra_domains"] == ["bradleybraves.com"]

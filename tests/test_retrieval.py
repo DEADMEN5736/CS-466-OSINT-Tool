@@ -111,3 +111,20 @@ def test_rerank_reorders_with_cross_encoder(monkeypatch):
     monkeypatch.setattr(rag, "RERANK_MODEL", "fake")
     monkeypatch.setattr(rag, "_cross_encoder", broken)
     assert rag.rerank("q", docs, 1) == docs[:1]                        # never breaks the agent
+
+
+def test_search_only_answers_without_a_model(monkeypatch):
+    from osint import llm, rag
+
+    toc = Document(page_content="1. Passwords ........ 181\n2. Services ........ 182", metadata={"source": "u1"})
+    real = Document(page_content="Passwords are reset at the Service Desk in Morgan Hall.", metadata={"source": "u2"})
+    monkeypatch.setattr(llm, "NO_LLM", True)
+    monkeypatch.setattr(rag, "_load", lambda d: (None, {"target": {"name": "X"}, "employees": [
+        {"name": "Ann Lee", "title": "Service Desk Manager", "email": "alee@x.edu", "source_url": "s"}],
+        "role_contacts": []}))
+    monkeypatch.setattr(rag, "search", lambda index_dir, q, k=4: [toc, real])
+    qa = rag.ReconQA("idx")
+    assert qa.agent is None
+    out = qa.ask("Where do I reset my password at the service desk?")
+    assert "no model wrote this answer" in out["answer"] and "Morgan Hall" in out["answer"]
+    assert "........" not in out["answer"] and "Ann Lee" in out["answer"]

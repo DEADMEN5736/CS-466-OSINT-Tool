@@ -48,7 +48,8 @@ from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
-from .llm import LLM_WORKERS, USAGE, invoke_structured
+from . import llm as llm_mod
+from .llm import LLM_WORKERS, USAGE, LLMDisabled, invoke_structured
 from .doc_meta import pdf_metadata
 from .office import OfficeError, office_metadata, office_to_text
 from .enrich import extract_profile_contacts, merge_people
@@ -213,8 +214,11 @@ def validate_input(state: ReconState) -> dict:
             problems.append(f"Website {website!r} is not a valid site URL (e.g. https://www.example.com).")
     extras, extra_problems = parse_extra_domains(state.get("extra_domains"))
     problems += extra_problems
+    if llm_mod.NO_LLM and not website:
+        problems.append("No-LLM mode needs the in-scope website: finding the target from an address or a "
+                        "name is done by the LLM.")
     try:
-        require_keys()
+        require_keys(need_llm=not llm_mod.NO_LLM)
     except ConfigError as e:
         problems.append(str(e))
     USAGE.reset()
@@ -603,6 +607,8 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
         try:
             part: PageExtraction = invoke_structured(PageExtraction, EXTRACT_PROMPT.format(
                 org=org, url=page.url, text=fence(window), note=UNTRUSTED_NOTE))
+        except LLMDisabled:
+            continue
         except Exception as e:
             errors.append(f"LLM extraction failed on {page.url}" + (f" (part {i + 1}/{len(texts)})" if len(texts) > 1
                                                                      else "") + f": {e}")
@@ -616,7 +622,8 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
         fallback = heuristic.page_extraction(page.html)
         if fallback is None:
             return None, "", errors
-        return fallback, f"{page.url}: LLM unavailable, {len(fallback.employees)} people read from the page's " \
+        why = "no-LLM mode" if llm_mod.NO_LLM else "LLM unavailable"
+        return fallback, f"{page.url}: {why}, {len(fallback.employees)} people read from the page's " \
                          f"name cards (no LLM)", errors
     # Recall check: the same page has yielded 33 people on one run and 4 on another, so compare
     # with the names the page itself uses as card headings and retry once if most were dropped.
@@ -883,7 +890,8 @@ def analyze_documents(state: ReconState) -> dict:
             result: DocumentAnalysis = future.result()
         except Exception as e:
             # every model failed (typically quotas): keep the document with a keyword reading instead
-            errors.append(f"LLM document analysis failed on {page.url}: {e}")
+            if not isinstance(e, LLMDisabled):
+                errors.append(f"LLM document analysis failed on {page.url}: {e}")
             result = heuristic.document_analysis(text, page.url, meta)
             slot["status"] = "ok (keyword fallback, no LLM)"
             keyword_fallbacks += 1
@@ -897,7 +905,7 @@ def analyze_documents(state: ReconState) -> dict:
     return {"documents": docs, "pages_visited": visited, "errors": errors, "corpus": corpus,
             "injection_hits": injections,
             "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."
-                    + (f" {keyword_fallbacks} read by keywords because no LLM was available." if keyword_fallbacks
+                    + (f" {keyword_fallbacks} read by keywords (no LLM)." if keyword_fallbacks
                        else "")]}
 
 
@@ -942,7 +950,8 @@ def summarize(state: ReconState) -> dict:
         # no model available: a factual summary from the same data, and every later step still runs
         summary = ReconSummary(executive_summary=fallback_summary(state, baseline, fmt),
                                email_format=fmt.get("description")).model_dump()
-        errors.append(f"Summary LLM failed: {e}")
+        if not isinstance(e, LLMDisabled):
+            errors.append(f"Summary LLM failed: {e}")
         log = ["Summary LLM unavailable: wrote a factual summary from the collected data instead."]
     summary["findings"] = _rank(baseline + summary.get("findings", []))
     if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess

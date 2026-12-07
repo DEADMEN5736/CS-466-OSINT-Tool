@@ -399,6 +399,13 @@ class ReconQA:
             return "\n".join(row for _, row in scored[:10]) if scored else "No matching people."
 
         self.tools = [search_documents, find_people]
+        self.find_people = find_people
+        from . import llm as llm_mod
+
+        self.agent = None
+        if llm_mod.NO_LLM:  # search-only answers; no Groq client (or key) needed
+            self.thread_id = str(uuid.uuid4())
+            return
         self.agent = create_agent(
             _chat(SETTINGS.primary_model),
             tools=self.tools,
@@ -420,21 +427,38 @@ class ReconQA:
         """Start a fresh conversation (new checkpointer thread)."""
         self.thread_id = str(uuid.uuid4())
 
+    def search_only(self, question: str, why: str) -> dict:
+        """Answer without an LLM: the best passages and matching people, with their sources."""
+        # without a model to skip them, table-of-contents chunks (dot leaders) would crowd out real text
+        hits = [d for d in search(self.index_dir, question, k=12) if not is_toc_chunk(d.page_content)][:4]
+        people = self.find_people.invoke({"query": question})
+        parts = [f"*{why} These are the most relevant passages and people rows; no model wrote this answer.*"]
+        if hits:
+            parts += [f"**[{i + 1}]** {d.page_content[:500].strip()}  \n(source: {d.metadata.get('source')})"
+                      for i, d in enumerate(hits)]
+        if people and people != "No matching people.":
+            parts.append("**People:**\n" + people)
+        return {"answer": "\n\n".join(parts), "tool_calls": [{"tool": "search_documents", "query": question},
+                                                               {"tool": "find_people", "query": question}]}
+
     def ask(self, question: str) -> dict:
-        """Returns {answer, tool_calls:[{tool, query}], model}."""
+        """Returns {answer, tool_calls:[{tool, query}]}. In no-LLM mode, or when every model fails,
+        the answer is the retrieved passages themselves (search-only)."""
         question = (question or "").strip()
         if not question:
             raise RagError("Question is empty.")
+        if self.agent is None:
+            return self.search_only(question, "No-LLM mode.")
         cfg = {"configurable": {"thread_id": self.thread_id}, "recursion_limit": 30,
                "run_name": "osint-qa", "tags": ["osint", "rag"]}
         try:
             result = self.agent.invoke({"messages": [{"role": "user", "content": question}]}, cfg)
         except GraphRecursionError:
             raise RagError("The agent took too many steps without answering; try a more specific question.")
-        except Exception as e:  # both models failed (rate limits, network...)
+        except Exception as e:  # every model failed (rate limits, network...): fall back to search-only
             msg = str(e)
             if "rate_limit" in msg or "413" in msg or "429" in msg:
-                msg = "Groq rate limit reached - wait a minute and try again. " + msg[:160]
+                return self.search_only(question, "The language models are rate-limited right now.")
             raise RagError(msg) from e
         msgs = result["messages"]
         # only report tool calls from this turn (after the latest user message)

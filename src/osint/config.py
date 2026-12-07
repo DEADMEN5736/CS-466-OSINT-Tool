@@ -55,9 +55,9 @@ def run_config(address: str | None, company: str | None) -> dict:
     }
 
 
-def require_keys() -> None:
-    """Fail fast with a readable message if API keys are missing."""
-    missing = [k for k in ("GROQ_API_KEY", "TAVILY_API_KEY") if not os.getenv(k)]
+def require_keys(need_llm: bool = True) -> None:
+    """Fail fast with a readable message if API keys are missing (no Groq key needed in no-LLM mode)."""
+    missing = [k for k in (("GROQ_API_KEY",) if need_llm else ()) + ("TAVILY_API_KEY",) if not os.getenv(k)]
     if missing:
         raise ConfigError(
             f"Missing environment variable(s): {', '.join(missing)}. "

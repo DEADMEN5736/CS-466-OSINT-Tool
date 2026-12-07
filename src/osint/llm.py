@@ -65,6 +65,15 @@ class LLMError(RuntimeError):
     pass
 
 
+class LLMDisabled(LLMError):
+    """No-LLM mode: the call was not made (not a failure worth reporting)."""
+
+
+# No-LLM mode (OSINT_NO_LLM=1, --no-llm, or the UI switch): structured calls are never sent; answers
+# already in the LLM cache are still used, and every node falls back to its deterministic reading.
+NO_LLM = os.getenv("OSINT_NO_LLM", "0").strip().lower() in ("1", "true", "yes")
+
+
 @lru_cache(maxsize=1)
 def local_status() -> tuple[bool, str]:
     """(usable, reason) for the optional Ollama model; checked once per process."""
@@ -381,6 +390,8 @@ def invoke_on_model(schema: type[T], prompt: str, model: str, retries_on_429: in
     if cached is not None:
         USAGE.add(cached=1)
         return cached
+    if NO_LLM:
+        raise LLMDisabled("no-LLM mode")
     est = estimate_tokens(prompt)
     method = "json_schema" if model.startswith(LOCAL_PREFIX) else "function_calling"
     runnable = _chat(model, 0).with_structured_output(schema, method=method, include_raw=True)
@@ -421,6 +432,8 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
     if cached is not None:
         USAGE.add(cached=1)
         return cached
+    if NO_LLM:
+        raise LLMDisabled("no-LLM mode")
     est = estimate_tokens(prompt)
     attempts = _attempts()
     if not attempts:

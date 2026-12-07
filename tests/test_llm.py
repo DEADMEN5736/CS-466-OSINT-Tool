@@ -101,3 +101,31 @@ def test_usage_reports_wall_clock_waits_and_limits_by_model():
     assert "limits hit: gpt-oss-120b per-day x1, gpt-oss-safeguard-20b too large x2" in text
     u.reset()
     assert u.wall_wait() == 0 and "limits hit" not in u.describe() and "summed" not in u.describe()
+
+
+def test_no_llm_mode_never_calls_a_model(monkeypatch):
+    calls = []
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls)(model))
+    monkeypatch.setattr(llm, "NO_LLM", True)
+    for call in (lambda: llm.invoke_structured(TargetCompany, "p"),
+                 lambda: llm.invoke_on_model(TargetCompany, "p", "m")):
+        try:
+            call()
+        except llm.LLMDisabled:
+            pass
+        else:
+            raise AssertionError("expected LLMDisabled")
+    assert calls == []
+
+
+def test_no_llm_mode_needs_website_but_no_groq_key(monkeypatch):
+    from osint import config, graph
+
+    monkeypatch.setattr(llm, "NO_LLM", True)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("TAVILY_API_KEY", "t")
+    config.require_keys(need_llm=False)                                   # no Groq key: fine
+    ok = graph.validate_input({"website": "https://www.x.edu", "authorized": True})
+    assert ok["status"] == "ok"
+    bad = graph.validate_input({"company_name": "X College", "authorized": True})
+    assert bad["status"] == "failed" and "No-LLM mode needs the in-scope website" in bad["errors"][0]

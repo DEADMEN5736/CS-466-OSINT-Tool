@@ -1,4 +1,4 @@
-"""Tool 6: Passive subdomain discovery from Certificate Transparency logs (crt.sh).
+"""Tool 6: Passive subdomain discovery from Certificate Transparency logs (crt.sh, Cert Spotter fallback).
 
 Every publicly trusted TLS certificate is logged, so the names on them reveal hosts such as
 vpn., sso., portal. or staging. without sending a single packet to the target.
@@ -6,6 +6,7 @@ vpn., sso., portal. or staging. without sending a single packet to the target.
 
 from __future__ import annotations
 
+import os
 import re
 
 import requests
@@ -14,6 +15,11 @@ from ..audit import AUDIT
 from ..config import SETTINGS
 
 CRTSH = "https://crt.sh/"
+CERTSPOTTER = "https://api.certspotter.com/v1/issuances"
+# Cert Spotter's free API returns 100 certificates per page and allows few unauthenticated requests per
+# hour, so only a few pages are read. An optional key (free account) raises the limits.
+CERTSPOTTER_PAGES = int(os.getenv("OSINT_CERTSPOTTER_PAGES", "5"))
+CERTSPOTTER_KEY = os.getenv("CERTSPOTTER_API_KEY", "").strip()
 
 # Keywords that make a host interesting for an external assessment, with a short reason.
 INTERESTING = {
@@ -36,8 +42,64 @@ class SubdomainError(RuntimeError):
     pass
 
 
+def _in_domain(names, domain: str) -> set[str]:
+    out = set()
+    for n in names:
+        n = str(n).strip().lower().lstrip("*.")
+        if n == domain or n.endswith("." + domain):
+            out.add(n)
+    return out
+
+
+def fetch_certspotter_names(domain: str, timeout: float = 30) -> set[str]:
+    """DNS names from Cert Spotter (SSLMate), used when crt.sh is down. Raises SubdomainError."""
+    headers = {"User-Agent": SETTINGS.user_agent}
+    if CERTSPOTTER_KEY:
+        headers["Authorization"] = f"Bearer {CERTSPOTTER_KEY}"
+    params = {"domain": domain, "include_subdomains": "true", "expand": "dns_names"}
+    names: set[str] = set()
+    for page in range(max(1, CERTSPOTTER_PAGES)):
+        try:
+            r = requests.get(CERTSPOTTER, params=params, headers=headers, timeout=timeout)
+        except requests.RequestException as e:
+            if names:
+                break  # keep what the earlier pages gave
+            raise SubdomainError(f"Cert Spotter lookup failed: {e}") from e
+        AUDIT.record("third-party", f"certificates for *.{domain} (page {page + 1})", f"HTTP {r.status_code}",
+                     service="Cert Spotter (Certificate Transparency)")
+        if r.status_code != 200:
+            if names:
+                break  # e.g. 429 after a few pages: partial results are still useful
+            raise SubdomainError(f"Cert Spotter lookup failed: HTTP {r.status_code}")
+        try:
+            rows = r.json()
+        except ValueError as e:
+            raise SubdomainError(f"Cert Spotter returned invalid JSON: {e}") from e
+        for row in rows:
+            names |= _in_domain(row.get("dns_names") or [], domain)
+        if len(rows) < 100 or not rows[-1].get("id"):
+            break
+        params["after"] = rows[-1]["id"]
+    return names
+
+
 def fetch_ct_names(domain: str, timeout: float = 45) -> set[str]:
-    """All DNS names on certificates for *.domain. Raises SubdomainError on failure."""
+    """All DNS names on certificates for *.domain: crt.sh, or Cert Spotter if crt.sh fails.
+    Raises SubdomainError when both fail."""
+    try:
+        return fetch_crtsh_names(domain, timeout)
+    except SubdomainError as first:
+        try:
+            names = fetch_certspotter_names(domain)
+        except SubdomainError as second:
+            raise SubdomainError(f"{first}; {second}") from second
+        if not names:
+            raise SubdomainError(f"{first}; Cert Spotter returned no names")
+        return names
+
+
+def fetch_crtsh_names(domain: str, timeout: float = 45) -> set[str]:
+    """All DNS names on certificates for *.domain from crt.sh. Raises SubdomainError on failure."""
     try:
         r = requests.get(CRTSH, params={"q": f"%.{domain}", "output": "json"},
                          headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
@@ -47,12 +109,9 @@ def fetch_ct_names(domain: str, timeout: float = 45) -> set[str]:
         rows = r.json()
     except (requests.RequestException, ValueError) as e:
         raise SubdomainError(f"crt.sh lookup failed: {e}") from e
-    names = set()
+    names: set[str] = set()
     for row in rows:
-        for n in str(row.get("name_value", "")).splitlines():
-            n = n.strip().lower().lstrip("*.")
-            if n == domain or n.endswith("." + domain):
-                names.add(n)
+        names |= _in_domain(str(row.get("name_value", "")).splitlines(), domain)
     return names
 
 

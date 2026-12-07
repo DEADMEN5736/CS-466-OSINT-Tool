@@ -80,3 +80,47 @@ def test_audit_log_records_requests_and_blocks(monkeypatch):
     assert s == {"target_requests": 1, "from_cache": 1, "blocked": 1, "third_party": 1, "out_of_scope_sent": 0}
     assert AUDIT.entries()[0]["outcome"] == "out of scope"
     assert "0 out-of-scope requests sent" in describe(s)
+
+
+class _Resp:
+    def __init__(self, status, data=None):
+        self.status_code, self._data = status, data
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise sd.requests.HTTPError(f"{self.status_code} error")
+
+
+def test_certspotter_fallback_when_crtsh_is_down(monkeypatch):
+    calls = []
+    page1 = [{"id": str(i), "dns_names": [f"h{i}.x.edu", "*.x.edu", "other.com"]} for i in range(100)]
+    page2 = [{"id": "200", "dns_names": ["vpn.x.edu"]}]
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        calls.append((url, dict(params or {})))
+        if "crt.sh" in url:
+            return _Resp(502)
+        return _Resp(200, page2 if params.get("after") else page1)
+
+    monkeypatch.setattr(sd.requests, "get", fake_get)
+    names = sd.fetch_ct_names("x.edu")
+    assert "vpn.x.edu" in names and "h99.x.edu" in names and "x.edu" in names and "other.com" not in names
+    assert calls[2][1]["after"] == "99"                       # paged with the last id
+    assert len(calls) == 3
+
+
+def test_certspotter_keeps_partial_results_and_both_down_raises(monkeypatch):
+    full = [{"id": str(i), "dns_names": [f"h{i}.x.edu"]} for i in range(100)]
+    monkeypatch.setattr(sd.requests, "get", lambda url, params=None, **k:
+                        _Resp(502) if "crt.sh" in url else (_Resp(429) if params.get("after") else _Resp(200, full)))
+    assert len(sd.fetch_ct_names("x.edu")) == 100            # a 429 on page 2 keeps page 1
+    monkeypatch.setattr(sd.requests, "get", lambda *a, **k: _Resp(503))
+    try:
+        sd.fetch_ct_names("x.edu")
+    except sd.SubdomainError as e:
+        assert "crt.sh" in str(e) and "Cert Spotter" in str(e)
+    else:
+        raise AssertionError("expected SubdomainError")

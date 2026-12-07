@@ -36,6 +36,21 @@ SECTION = {"h1", "h2", "h3", "h4"}
 LOCATION = re.compile(r"\b(hall|room|building|bldg|suite|floor|library)\b.*\d|"
                       r"^[A-Z][a-z]+(?: [A-Z][a-z]+)*, [A-Z]{2}$", re.I)
 CARD_CHARS = 400
+# Words that make a capitalized two-word string a job title, not a name ("Java Developer",
+# "Network Engineer II"). Common surnames (Head, Lead, Chancellor...) are deliberately left out.
+ROLE_WORDS = {"developer", "engineer", "specialist", "administrator", "analyst", "coordinator", "manager",
+              "director", "assistant", "associate", "professor", "lecturer", "instructor", "technician",
+              "officer", "consultant", "librarian", "counselor", "advisor", "adviser", "architect",
+              "programmer", "designer", "supervisor", "secretary", "representative", "generalist",
+              "recruiter", "accountant", "controller", "treasurer", "registrar", "chair", "dean",
+              "provost", "president", "fellow", "scientist", "nurse", "therapist", "trainer", "coach",
+              "editor", "writer", "producer", "strategist", "auditor", "investigator", "liaison",
+              "receptionist", "clerk", "operator", "webmaster", "integration", "database", "network",
+              "systems", "software", "infrastructure", "helpdesk"}
+
+
+def has_role_word(text: str) -> bool:
+    return bool({w.lower() for w in re.split(r"[^A-Za-z]+", text) if w} & ROLE_WORDS)
 
 
 def _strip_chrome(soup):
@@ -56,7 +71,18 @@ def _clean(text: str) -> str:
 def is_name(text: str) -> bool:
     if len(text) > 60 or not _NAME_HEADING.fullmatch(text):
         return False
-    return not ({w.strip(".,").lower() for w in text.split()} & _NOT_NAME)
+    words = {w.strip(".,").lower() for w in text.split()}
+    return not (words & _NOT_NAME or has_role_word(text))
+
+
+def _ui_text(text: str) -> bool:
+    """Button and menu labels ("Apply", "Read More") that sit inside cards."""
+    return all(w.strip(".,").lower() in _NOT_NAME for w in text.split())
+
+
+def _title_like(text: str) -> bool:
+    return (3 < len(text) < 120 and text[0].isupper() and not EMAIL.search(text) and not PHONE.search(text)
+            and not is_name(text) and not LOCATION.search(text) and not _ui_text(text))
 
 
 def _email_matches(name: str, email: str) -> bool:
@@ -100,8 +126,7 @@ def people_from_cards(html: str) -> list[dict]:
         if email is None and closed and len(emails) == 1:
             email = emails[0]
         phone = next(iter(PHONE.findall(card)), None)
-        title = next((p for p in parts if 3 < len(p) < 120 and p[0].isupper() and not EMAIL.search(p)
-                      and not PHONE.search(p) and not is_name(p) and not LOCATION.search(p)), None)
+        title = next((p for p in parts if _title_like(p)), None)
         location = next((p for p in parts if LOCATION.search(p) and len(p) < 80), None)
         section = None
         for prev in tag.find_all_previous(["h1", "h2", "h3"]):
@@ -113,6 +138,34 @@ def people_from_cards(html: str) -> list[dict]:
                     "location": location,
                     "affiliation": "affiliate" if section and AFFILIATE_SECTION.search(section) else "employee"})
     return out
+
+
+def profile_title(html: str, name: str) -> str | None:
+    """The job title on a person's own profile page: the role line right after their name.
+
+    Profile pages ("Austin Bennett / Java Developer / Morgan Hall 400") rarely label the title, so only a
+    line within the next few text fragments that contains a role word (Developer, Professor, Director...)
+    is accepted; a building, phone, email, button label or another name is skipped."""
+    if not html or not name:
+        return None
+    soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
+    key = person_key(name)
+    for tag in soup.find_all(["h1", "h2", "h3", "h4", "p", "strong", "span", "div"]):
+        if tag.find(["h1", "h2", "h3", "h4", "p", "div"]) or person_key(_clean(tag.get_text(" ", strip=True))) != key:
+            continue
+        seen = 0
+        for el in tag.next_elements:
+            if not isinstance(el, str) or el.parent is tag:
+                continue
+            txt = _clean(el)
+            if not txt or person_key(txt) == key or getattr(el.parent, "name", None) in ("style", "script"):
+                continue
+            seen += 1
+            if _title_like(txt) and has_role_word(txt):
+                return txt[:120]
+            if seen >= 6:
+                break
+    return None
 
 
 ROLE_HINT = re.compile(r"^(help|service|support|info|office|admin|contact|hr|it|tech|desk|dean|president|"

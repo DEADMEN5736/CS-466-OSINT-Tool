@@ -115,3 +115,47 @@ def test_cards_with_their_own_header_are_read():
       <footer><b>Footer Person</b></footer>"""
     people = {p["name"]: p["title"] for p in heuristic.people_from_cards(html)}
     assert people == {"Jane Walsh": "Vice President for Advancement", "Tom Ng": "Director of Alumni Engagement"}
+
+
+PROFILE = """<html><body><header><b>Site Menu</b></header><main>
+<p>Home / IT / Staff / Austin Bennett</p>
+<h1>Austin Bennett</h1><figure><img src="/a.jpg"></figure>
+<p>Java Developer</p><p>Morgan Hall 400</p><p>(309) 677-3560</p><a href="/apply">Apply</a>
+</main></body></html>"""
+
+
+def test_job_titles_are_not_names():
+    assert heuristic.is_name("Ann Lee") and heuristic.is_name("Mary Head")
+    for t in ["Java Developer", "Network Engineer II", "Programmer/Analyst", "Database Administrator"]:
+        assert not heuristic.is_name(t), t
+
+
+def test_profile_title_reads_the_role_line_after_the_name():
+    assert heuristic.profile_title(PROFILE, "Austin Bennett") == "Java Developer"
+    assert heuristic.profile_title(PROFILE, "Someone Else") is None
+    no_role = PROFILE.replace("Java Developer", "Morgan Hall")
+    assert heuristic.profile_title(no_role, "Austin Bennett") is None
+
+
+def test_profile_page_cards_do_not_invent_people():
+    people = heuristic.people_from_cards(PROFILE)
+    assert "Java Developer" not in {p["name"] for p in people}
+    assert all(p["title"] != "Apply" for p in people)
+
+
+def test_enrich_profiles_fills_missing_title(monkeypatch):
+    from osint import graph
+    from osint.tools.crawler import FetchedPage
+
+    class Fetcher:
+        def fetch_page(self, url):
+            return FetchedPage(url=url, content_type="html", text="Austin Bennett Java Developer",
+                               links=[], html=PROFILE)
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: Fetcher())
+    state = {"scope_domain": "x.edu", "pages_visited": [],
+             "employees": [{"name": "Austin Bennett", "email": "ab@x.edu", "phone": "309-677-3560",
+                            "photo_url": "https://www.x.edu/a.jpg", "profile_url": "https://www.x.edu/p/ab"}]}
+    out = graph.enrich_profiles(state)
+    assert out["employees"][0]["title"] == "Java Developer"
+    assert "1 job titles" in out["log"][0]

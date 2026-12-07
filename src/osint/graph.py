@@ -778,23 +778,23 @@ def extract_people(state: ReconState) -> dict:
 def _profile_priority(e: dict) -> tuple:
     """Visit order for profile pages: employees, then high-value roles (IT, finance, HR, executives),
     then the people missing the most (email counts double), so the page cap goes where it matters."""
-    missing = 2 * (not e.get("email")) + (not e.get("phone")) + (not e.get("photo_url"))
+    missing = 2 * (not e.get("email")) + (not e.get("phone")) + (not e.get("photo_url")) + (not e.get("title"))
     return (e.get("affiliation", "employee") != "employee",
             analysis.target_category(e.get("title"), e.get("department")) is None, -missing)
 
 
 def enrich_profiles(state: ReconState) -> dict:
-    """Follow each person's in-scope profile link and fill missing email/phone/photo (no LLM)."""
+    """Follow each person's in-scope profile link and fill missing email/phone/photo/title (no LLM)."""
     scope = state.get("crawl_scope") or state["scope_domain"]
     fetcher = _fetcher(scope)
     visited_urls = {p["url"].rstrip("/") for p in state.get("pages_visited", [])}
     todo = [e for e in state.get("employees", [])
             if e.get("profile_url") and e["profile_url"].rstrip("/") not in visited_urls
-            and (not e.get("email") or not e.get("phone") or not e.get("photo_url"))]
+            and not all(e.get(k) for k in ("email", "phone", "photo_url", "title"))]
     todo.sort(key=_profile_priority)
     todo = todo[: SETTINGS.max_profiles]
     updates, visited, errors, corpus = [], [], [], []
-    gained = {"email": 0, "phone": 0, "photo_url": 0}
+    gained = {"email": 0, "phone": 0, "photo_url": 0, "title": 0}
     for emp in todo:
         url = emp["profile_url"]
         try:
@@ -813,7 +813,9 @@ def enrich_profiles(state: ReconState) -> dict:
             socials = media.get(emp["name"], {}).get("social_links", [])
         except Exception:
             photo, socials = None, []
-        upd = {"name": emp["name"], "email": email, "phone": phone, "photo_url": photo, "social_links": socials}
+        title = None if emp.get("title") else heuristic.profile_title(page.html, emp["name"])
+        upd = {"name": emp["name"], "email": email, "phone": phone, "photo_url": photo, "social_links": socials,
+               "title": title}
         new = [k for k in gained if upd.get(k) and not emp.get(k)]
         for k in new:
             gained[k] += 1
@@ -822,7 +824,7 @@ def enrich_profiles(state: ReconState) -> dict:
         updates.append(upd)
         visited.append({"url": page.url, "purpose": "profile", "status": "ok", "found": len(new)})
     log = [f"Profile enrichment: visited {len(visited)} profile pages; gained {gained['email']} emails, "
-           f"{gained['phone']} phones, {gained['photo_url']} photos."]
+           f"{gained['phone']} phones, {gained['photo_url']} photos, {gained['title']} job titles."]
     return {"employees": updates, "pages_visited": visited, "errors": errors, "corpus": corpus, "log": log}
 
 

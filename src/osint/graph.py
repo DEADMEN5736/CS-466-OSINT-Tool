@@ -279,7 +279,8 @@ def resolve_target(state: ReconState) -> dict:
         # A wrong guess means crawling an organization nobody authorized - stop and let the operator decide.
         why = (f"Target uncertain: the best guess is {target.name} ({target.website}) but confidence is low. "
                "Re-run with the in-scope website (--website / 'Website' field) or a company name.")
-        return {"target": {**target.model_dump(), "website": None}, "errors": errors + [why],
+        return {"target": {**target.model_dump(), "website": None, "guess": target.website},
+                "errors": errors + [why],
                 "log": [f"LLM guessed {target.name} -> {target.website} with LOW confidence; not crawling. "
                         f"Reason: {target.reasoning}"]}
     unsafe = _unsafe_target(target.website)

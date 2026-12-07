@@ -43,7 +43,7 @@ with st.sidebar:
     address = st.text_input("Street address", "1501 W Bradley Ave, Peoria, IL 61625")
     company = st.text_input("Company name (optional)", "Bradley University",
                             help="Helps pick the right tenant when a building houses several organizations.")
-    website = st.text_input("In-scope website (optional)", "",
+    website = st.text_input("In-scope website (optional)", key="website_input",
                             placeholder="https://www.example.com",
                             help="From the engagement letter. When set, the tool crawls exactly this site "
                                  "instead of guessing the target from map data and search.")
@@ -65,6 +65,24 @@ with st.sidebar:
             if st.button("Load run", use_container_width=True):
                 st.session_state["result"] = load_run(pick)
                 st.session_state["replayed"] = pick
+
+def target_options(result: dict) -> list[tuple[str, str]]:
+    """Websites the operator could confirm after an uncertain target: the LLM's guess, then map data."""
+    seen, out = set(), []
+    t = result.get("target") or {}
+    pairs = [(f"best guess: {t.get('name', '')}", t.get("guess"))]
+    pairs += [(f"{c['name']} ({c.get('category') or 'map'}, {c.get('distance_m', '?')} m away)", c.get("website"))
+              for c in result.get("candidates", [])]
+    for label, url in pairs:
+        if url and url.rstrip("/") not in seen:
+            seen.add(url.rstrip("/"))
+            out.append((label, url))
+    return out[:6]
+
+
+def _use_website(url: str) -> None:
+    st.session_state["website_input"] = url
+
 
 # ----------------------------------------------------------------------------- run
 if run:
@@ -106,6 +124,12 @@ with report_tab:
         st.error("The run did not complete.")
         for e in result.get("errors", []):
             st.write("• " + e)
+        options = target_options(result)
+        if options:
+            st.markdown("**Is the target one of these?** Pick the site named in your engagement letter, "
+                        "then run again. The tool will crawl exactly that site.")
+            for i, (label, url) in enumerate(options):
+                st.button(f"Use {url}  ·  {label}", key=f"pick_{i}", on_click=_use_website, args=(url,))
     else:
         t, s = result.get("target", {}), result.get("summary", {})
         emps = result.get("employees", [])

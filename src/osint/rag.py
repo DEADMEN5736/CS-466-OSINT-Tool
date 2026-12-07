@@ -97,6 +97,10 @@ def _set_offline(on: bool) -> None:
         constants.HF_HUB_OFFLINE = on
     except Exception:
         pass
+    # offline on purpose: the "Could not reach the Hub ... using cached commit" warning is expected noise
+    import logging
+
+    logging.getLogger("huggingface_hub.hf_api").setLevel(logging.ERROR if on else logging.NOTSET)
 
 
 def is_cached(model: str) -> bool:

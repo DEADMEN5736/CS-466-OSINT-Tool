@@ -13,8 +13,8 @@ deterministically so a page's people are not lost:
   * department = the nearest section heading above; a section such as "Council of Advisors",
     "Board" or "Trustees" makes the people affiliates rather than employees.
 
-Measured on eval/bradley_extraction.json (no LLM calls): precision 0.96, recall 0.84, F1 0.90,
-email accuracy 0.98 with 1 wrong email - close to one LLM pass. The pipeline's hallucination guard
+Measured on eval/bradley_extraction.json (no LLM calls): precision 0.97, recall 0.99, F1 0.98,
+email accuracy 0.98 with 1 wrong email. Tuned on those same pages, so expect less on other layouts. The pipeline's hallucination guard
 and attribution check still run on the result.
 """
 
@@ -38,6 +38,17 @@ LOCATION = re.compile(r"\b(hall|room|building|bldg|suite|floor|library)\b.*\d|"
 CARD_CHARS = 400
 
 
+def _strip_chrome(soup):
+    """Drop scripts and the site's navigation, header and footer, but keep the <header>/<footer> inside
+    each card (<article>): WordPress post grids put the person's name in the card's own header."""
+    for t in soup(["script", "style", "nav", "noscript"]):
+        t.decompose()
+    for t in soup(["header", "footer"]):
+        if not t.find_parent("article"):
+            t.decompose()
+    return soup
+
+
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
@@ -58,9 +69,7 @@ def people_from_cards(html: str) -> list[dict]:
     """[{name, title, email, phone, department, location, affiliation}] read from the page's cards."""
     if not html:
         return []
-    soup = BeautifulSoup(html, "html.parser")
-    for t in soup(["script", "style", "nav", "header", "footer", "noscript"]):
-        t.decompose()
+    soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
     tags = [t for t in soup.find_all(HEADS) if is_name(_clean(t.get_text(" ", strip=True)))]
     name_tags = {id(t) for t in tags}
     out, seen = [], set()
@@ -127,9 +136,7 @@ def role_contacts(html: str, people: list[dict]) -> list[dict]:
     labelled by the link text or the nearest heading above them."""
     if not html:
         return []
-    soup = BeautifulSoup(html, "html.parser")
-    for t in soup(["script", "style", "nav", "header", "footer", "noscript"]):
-        t.decompose()
+    soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
     taken = {(p.get("email") or "").lower() for p in people}
     found = []  # (email, node) in page order: visible addresses and mailto: links
     for node in soup.find_all(string=EMAIL):

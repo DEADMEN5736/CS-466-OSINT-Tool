@@ -104,3 +104,14 @@ def test_role_mailboxes_are_kept_and_people_are_not():
     roles = {r.email: r.label for r in out.role_contacts}
     assert roles == {"helpdesk@x.edu": "the Help Desk", "servicedesk@x.edu": "Get help"}
     # Ann's own address stays on Ann; Bo's and Juan's addresses are people's, jq7@ a personal handle
+
+
+def test_cards_with_their_own_header_are_read():
+    html = """<header class="site"><h2>Bradley Menu</h2><b>Site Admin</b></header><main>
+      <article class="post"><header><h2 class="entry-title"><a href="/p/jane-walsh/">Jane Walsh</a></h2></header>
+        <div class="entry-content">Vice President for Advancement</div><footer></footer></article>
+      <article class="post"><header><h2><a href="/p/tom-ng/">Tom Ng</a></h2></header>
+        <div class="entry-content">Director of Alumni Engagement</div></article></main>
+      <footer><b>Footer Person</b></footer>"""
+    people = {p["name"]: p["title"] for p in heuristic.people_from_cards(html)}
+    assert people == {"Jane Walsh": "Vice President for Advancement", "Tom Ng": "Director of Alumni Engagement"}

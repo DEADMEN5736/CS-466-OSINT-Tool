@@ -837,7 +837,8 @@ def analyze_documents(state: ReconState) -> dict:
     seen: set[str] = set()
     urls = _budgeted(state.get("doc_urls", []), state.get("doc_backup", []))
     used = None
-    jobs: list[tuple[Any, Any, Any, Any, dict]] = []  # (page, pages_read, metadata, future, log entry)
+    jobs: list[tuple[Any, Any, Any, Any, dict, str]] = []  # (page, pages_read, metadata, future, log, text)
+    keyword_fallbacks = 0
     pool = ThreadPoolExecutor(max_workers=LLM_WORKERS, thread_name_prefix="docs")
     while True:
         try:
@@ -875,15 +876,17 @@ def analyze_documents(state: ReconState) -> dict:
         prompt = DOC_PROMPT.format(org=org, url=page.url, text=fence(focused, "document"), note=UNTRUSTED_NOTE)
         slot = {"url": page.url, "purpose": "document", "status": "ok", "found": 1}
         visited.append(slot)
-        jobs.append((page, pages_read, meta, pool.submit(invoke_structured, DocumentAnalysis, prompt), slot))
+        jobs.append((page, pages_read, meta, pool.submit(invoke_structured, DocumentAnalysis, prompt), slot, text))
     pool.shutdown(wait=True)
-    for page, pages_read, meta, future, slot in jobs:
+    for page, pages_read, meta, future, slot, text in jobs:
         try:
             result: DocumentAnalysis = future.result()
         except Exception as e:
+            # every model failed (typically quotas): keep the document with a keyword reading instead
             errors.append(f"LLM document analysis failed on {page.url}: {e}")
-            slot.update(status="llm error", found=0)
-            continue
+            result = heuristic.document_analysis(text, page.url, meta)
+            slot["status"] = "ok (keyword fallback, no LLM)"
+            keyword_fallbacks += 1
         docs.append(DocumentRecord(**result.model_dump(), url=page.url, file_type=page.content_type,
                                    pages_read=pages_read, metadata=meta).model_dump())
     relevant = [d for d in docs if d["doc_type"] != "other"]
@@ -893,7 +896,9 @@ def analyze_documents(state: ReconState) -> dict:
                 c["title"] = d["title"]
     return {"documents": docs, "pages_visited": visited, "errors": errors, "corpus": corpus,
             "injection_hits": injections,
-            "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."]}
+            "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."
+                    + (f" {keyword_fallbacks} read by keywords because no LLM was available." if keyword_fallbacks
+                       else "")]}
 
 
 def summarize(state: ReconState) -> dict:

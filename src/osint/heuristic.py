@@ -117,3 +117,53 @@ def page_extraction(html: str):
         except ValueError:  # e.g. a malformed email: keep the person without it
             people.append(Employee(**{**p, "email": None, "phone": None}))
     return PageExtraction(employees=people) if people else None
+
+
+# ----------------------------------------------------------------------------- documents
+
+DOC_TYPES = [  # first match wins; checked against the title and the opening text
+    ("IT/security policy", r"acceptable use|information security|it polic|data (?:classification|security|"
+                           r"governance)|password|computing|network use|technology polic"),
+    ("faculty handbook", r"faculty handbook"),
+    ("student handbook", r"student handbook|code of (?:student )?conduct"),
+    ("employee handbook", r"employee handbook|staff handbook|personnel (?:handbook|manual)"),
+    ("org chart", r"organi[sz]ational chart|org chart"),
+    ("policy", r"\bpolic(?:y|ies)\b|procedure|guideline"),
+]
+# Facts an attacker would note, strongest signals first (used to pick sentences and rate sensitivity).
+HIGH_SIGNALS = re.compile(r"\b(password|passphrase|reset|mfa|multi-?factor|two-?factor|duo|vpn|remote access|"
+                          r"help ?desk|service desk|badges?|key ?cards?|access cards?|wire transfers?|direct deposit|"
+                          r"bank accounts?|payroll|credentials?|usernames?|passwords)\b", re.I)
+MEDIUM_SIGNALS = re.compile(r"\b(approv\w*|authori[sz]\w*|report(?:s|ing)? to|contact|extension|vendor|software|"
+                            r"system|email|phone|confidential|sensitive|records|incident)\b", re.I)
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z])", _clean(text))
+    return [p for p in parts if 40 <= len(p) <= 300 and not re.search(r"\.{4,}|…{2,}", p)]
+
+
+def document_analysis(text: str, url: str, metadata: dict | None = None):
+    """A DocumentAnalysis built without an LLM: type from keywords, title from metadata or the first
+    line, the sentences with the most security signals as facts, sensitivity from how strong they are.
+    Clearly labelled in the summary so nobody mistakes it for a model's reading."""
+    from .models import DocumentAnalysis
+
+    meta_title = _clean((metadata or {}).get("title") or "")
+    first_line = next((ln.strip() for ln in (text or "").splitlines() if 8 <= len(ln.strip()) <= 120), "")
+    title = meta_title or first_line or url.rstrip("/").rsplit("/", 1)[-1]
+    head = f"{title} {url} {(text or '')[:3000]}".lower()
+    doc_type = next((t for t, pattern in DOC_TYPES if re.search(pattern, head)), "other")
+    scored = []
+    for i, sent in enumerate(_sentences(text or "")):
+        score = 3 * len(HIGH_SIGNALS.findall(sent)) + len(MEDIUM_SIGNALS.findall(sent))
+        if score >= 2:
+            scored.append((score, i, sent))
+    top = [sent for _, _, sent in sorted(sorted(scored, reverse=True)[:6], key=lambda x: x[1])]
+    high = sum(1 for _, _, sent in scored if HIGH_SIGNALS.search(sent))
+    sensitivity = "high" if high >= 3 else "medium" if scored else "low"
+    summary = (f"Automatic keyword reading (no LLM was available): classified as {doc_type} from its title and "
+               f"opening text; {len(scored)} passages mention security-relevant processes"
+               + (f", {high} of them passwords, access, help desk or payments." if high else "."))
+    return DocumentAnalysis(title=title[:200], doc_type=doc_type, summary=summary,
+                            security_relevant_items=top, sensitivity=sensitivity)

@@ -47,3 +47,46 @@ def test_extract_page_falls_back_when_every_model_fails(monkeypatch):
     result, note, errors = graph._extract_page("X", page, ["text"])
     assert [e.name for e in result.employees] == ["Ann Lee", "Bo Diaz", "Cy Park", "Di Wong"]
     assert note.endswith("(no LLM)") and errors
+
+
+DOC = ("Acceptable Use of Computing Resources\n"
+       "Table of contents ........................................ 3\n"
+       "This policy applies to all faculty and staff of the university. "
+       "Passwords must be reset every 90 days through the help desk self-service portal. "
+       "Remote access to the network requires VPN and Duo multi-factor authentication. "
+       "Lost badges and access cards must be reported to University Police immediately. "
+       "Purchases over $5,000 require approval from the department chair and the controller. "
+       "The library is open late during finals week for everyone.")
+
+
+def test_document_analysis_without_llm():
+    d = heuristic.document_analysis(DOC, "https://x.edu/policies/aup.pdf", {"title": ""})
+    assert d.title == "Acceptable Use of Computing Resources" and d.doc_type == "IT/security policy"
+    assert d.sensitivity == "high" and "no LLM" in d.summary
+    assert any("VPN" in item for item in d.security_relevant_items)
+    assert all("library" not in item for item in d.security_relevant_items)
+    assert d.security_relevant_items[0].startswith("Passwords")            # kept in document order
+    plain = heuristic.document_analysis("Welcome to the Spring concert series. Tickets are free for all.", "u", {})
+    assert plain.sensitivity == "low" and plain.security_relevant_items == [] and plain.doc_type == "other"
+    assert heuristic.document_analysis("", "https://x.edu/a/handbook.pdf", {"title": "Staff Handbook"}).doc_type \
+        == "employee handbook"
+
+
+def test_analyze_documents_keeps_documents_when_llm_fails(monkeypatch):
+    from osint import graph
+    from osint.tools.crawler import FetchedPage
+
+    class FakeFetcher:
+        def fetch_page(self, url):
+            return FetchedPage(url=url, content_type="html", text=DOC * 3, links=[])
+
+    def down(schema, prompt):
+        raise RuntimeError("All models failed: quota")
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: FakeFetcher())
+    monkeypatch.setattr(graph, "invoke_structured", down)
+    out = graph.analyze_documents({"target": {"name": "X"}, "scope_domain": "x.edu",
+                                   "doc_urls": ["https://x.edu/aup"]})
+    assert len(out["documents"]) == 1 and out["documents"][0]["doc_type"] == "IT/security policy"
+    assert out["pages_visited"][0]["status"].startswith("ok (keyword fallback")
+    assert "read by keywords" in out["log"][0] and out["errors"]

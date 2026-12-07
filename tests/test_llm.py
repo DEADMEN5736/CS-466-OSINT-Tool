@@ -84,3 +84,20 @@ def test_too_large_model_is_skipped_after_one_413(monkeypatch):
     assert all(m != "reserve/model" for m, _ in calls)           # learned: not even tried the second time
     del errors[("reserve/model", "function_calling")]              # (the fake would refuse any size)
     assert llm.invoke_structured(TargetCompany, "short").name == "reserve/model"   # small prompts still fit
+
+
+def test_usage_reports_wall_clock_waits_and_limits_by_model():
+    u = llm.Usage()
+    u.add_wait(100.0, 60.0)    # three parallel calls waiting on the same minute
+    u.add_wait(110.0, 55.0)
+    u.add_wait(120.0, 30.0)
+    u.add_wait(300.0, 10.0)    # a separate wait later
+    assert u.wall_wait() == 75.0 and u.waited == 155.0
+    u.note_limit("openai/gpt-oss-120b", "per-day")
+    u.note_limit("openai/gpt-oss-safeguard-20b", "too large")
+    u.note_limit("openai/gpt-oss-safeguard-20b", "too large")
+    text = u.describe()
+    assert "75s waiting for rate limits (155s summed over parallel calls)" in text
+    assert "limits hit: gpt-oss-120b per-day x1, gpt-oss-safeguard-20b too large x2" in text
+    u.reset()
+    assert u.wall_wait() == 0 and "limits hit" not in u.describe() and "summed" not in u.describe()

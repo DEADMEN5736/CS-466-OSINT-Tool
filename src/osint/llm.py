@@ -239,18 +239,56 @@ class Usage:
             self.cached = 0
             self.local_calls = 0
             self.too_large = 0
+            self.limits: dict[tuple[str, str], int] = {}  # (model, 'per-day'|'per-minute'|'too large') -> hits
+            self.waits: list[tuple[float, float]] = []    # (start, end) monotonic, to report wall-clock waiting
 
     def add(self, **kw):
         with self.lock:
             for k, v in kw.items():
                 setattr(self, k, getattr(self, k) + v)
 
+    def note_limit(self, model: str, kind: str) -> None:
+        with self.lock:
+            self.limits[(model, kind)] = self.limits.get((model, kind), 0) + 1
+
+    def add_wait(self, start: float, seconds: float) -> None:
+        """A rate-limit wait; parallel calls' waits overlap, so they are kept as intervals."""
+        if seconds > 0:
+            with self.lock:
+                self.waited += seconds
+                self.waits.append((start, start + seconds))
+
+    def wall_wait(self) -> float:
+        """Seconds during which at least one call was waiting (the union of the wait intervals)."""
+        with self.lock:
+            spans = sorted(self.waits)
+        total, cur_start, cur_end = 0.0, None, None
+        for a, b in spans:
+            if cur_end is None or a > cur_end:
+                if cur_end is not None:
+                    total += cur_end - cur_start
+                cur_start, cur_end = a, b
+            else:
+                cur_end = max(cur_end, b)
+        return total + ((cur_end - cur_start) if cur_end is not None else 0.0)
+
+    def describe_limits(self) -> str:
+        """'gpt-oss-120b per-day x1, gpt-oss-safeguard-20b too large x3' (empty when no limit was hit)."""
+        with self.lock:
+            items = sorted(self.limits.items())
+        return ", ".join(f"{m.split('/')[-1]} {k} x{n}" for (m, k), n in items)
+
     def describe(self) -> str:
-        return (f"LLM usage: {self.calls} calls, ~{self.tokens:,} tokens, {self.waited:.0f}s waiting for rate limits, "
+        wall = self.wall_wait()
+        wait = (f"{wall:.0f}s waiting for rate limits" + (f" ({self.waited:.0f}s summed over parallel calls)"
+                                                          if self.waited - wall > 1 else ""))
+        limits = self.describe_limits()
+        return (f"LLM usage: {self.calls} calls, ~{self.tokens:,} tokens, {wait}, "
                 f"{self.rate_limited} 429 retries, {self.spillovers} spillovers to the fallback model, "
                 f"{self.fallbacks} fallbacks, {self.failures} failures"
                 + (f", {self.cached} answers reused from the LLM cache" if self.cached else "")
-                + (f", {self.local_calls} answered by the local model" if self.local_calls else "") + ".")
+                + (f", {self.local_calls} answered by the local model" if self.local_calls else "")
+                + (f"; limits hit: {limits}" if limits else "") + ".")
 
 
 USAGE = Usage()
@@ -348,7 +386,8 @@ def invoke_on_model(schema: type[T], prompt: str, model: str, retries_on_429: in
     runnable = _chat(model, 0).with_structured_output(schema, method=method, include_raw=True)
     last: Exception | None = None
     for _ in range(retries_on_429 + 1):
-        USAGE.add(waited=_budget(model).acquire(est))
+        t0 = time.monotonic()
+        USAGE.add_wait(t0, _budget(model).acquire(est))
         try:
             out = runnable.invoke(prompt)
         except groq.RateLimitError as e:
@@ -399,7 +438,8 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
             USAGE.add(fallbacks=1)
         runnable = _chat(model, 0).with_structured_output(schema, method=method, include_raw=True)
         for _ in range(retries_on_429 + 1):
-            USAGE.add(waited=_budget(model).acquire(est))
+            t0 = time.monotonic()
+            USAGE.add_wait(t0, _budget(model).acquire(est))
             try:
                 out = runnable.invoke(prompt)
             except groq.RateLimitError as e:
@@ -407,15 +447,19 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
                 if is_daily_limit(str(e)):
                     _exhausted[model] = time.time()
                     USAGE.add(rate_limited=1)
+                    USAGE.note_limit(model, "per-day")
                     break
                 wait = min(retry_after_seconds(str(e)), 65)
-                USAGE.add(rate_limited=1, waited=wait)
+                USAGE.add(rate_limited=1)
+                USAGE.note_limit(model, "per-minute")
+                USAGE.add_wait(time.monotonic(), wait)
                 time.sleep(wait)
                 continue
             except groq.APIStatusError as e:  # 400 malformed tool call, 413 too large, 5xx
                 last_err = e
                 if e.status_code == 413:
                     _budget(model).refund(est)  # refused before any tokens were used
+                    USAGE.note_limit(model, "too large")
                     if learn_limit(model, str(e)):
                         USAGE.add(too_large=1)
                     break

@@ -1,0 +1,105 @@
+"""Excel report writer (openpyxl): Summary, Employees, Role Contacts, Documents, Crawl Log."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+HEADER_FILL = PatternFill("solid", fgColor="1F3864")
+HEADER_FONT = Font(bold=True, color="FFFFFF")
+WRAP = Alignment(wrap_text=True, vertical="top")
+
+
+def _sheet(wb: Workbook, title: str, headers: list[str], rows: list[list], widths: list[int]):
+    ws = wb.create_sheet(title)
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.fill, cell.font = HEADER_FILL, HEADER_FONT
+    for r in rows:
+        ws.append(["" if v is None else v for v in r])
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = WRAP
+    ws.freeze_panes = "A2"
+    if rows:
+        ws.auto_filter.ref = ws.dimensions
+    return ws
+
+
+def write_report(state: dict, path: Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    wb.remove(wb.active)
+
+    target = state.get("target") or {}
+    summary = state.get("summary") or {}
+    fmt = state.get("email_format") or {}
+    employees = state.get("employees", [])
+    docs = state.get("documents", [])
+
+    # --- Summary
+    ws = wb.create_sheet("Summary")
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 110
+    ws.append(["OSINT Reconnaissance Report"])
+    ws["A1"].font = Font(bold=True, size=16)
+    rows = [
+        ("Generated", datetime.now().strftime("%Y-%m-%d %H:%M")),
+        ("Input address", state.get("address")),
+        ("Input company name", state.get("company_name") or "(not provided)"),
+        ("Geocoded location", (state.get("location") or {}).get("display_name")),
+        ("Target organization", target.get("name")),
+        ("Official website", target.get("website")),
+        ("Target confidence", f"{target.get('confidence', '')} - {target.get('reasoning', '')}"),
+        ("Scope", f"*.{state.get('scope_domain', '')}"),
+        ("Pages visited", len(state.get("pages_visited", []))),
+        ("Named individuals", len(employees)),
+        ("  with email", sum(1 for e in employees if e.get("email"))),
+        ("  with phone", sum(1 for e in employees if e.get("phone"))),
+        ("Role contacts", len(state.get("role_contacts", []))),
+        ("Documents analyzed", len(docs)),
+        ("Email format", summary.get("email_format") or fmt.get("description") or "Not determined"),
+        ("", ""),
+        ("Executive summary", summary.get("executive_summary", "")),
+        ("Key risks", "\n".join(f"• {r}" for r in summary.get("key_risks", []))),
+        ("Recommendations", "\n".join(f"• {r}" for r in summary.get("recommendations", []))),
+        ("Errors / warnings", "\n".join(state.get("errors", [])[:30])),
+    ]
+    for k, v in rows:
+        ws.append([k, "" if v is None else v])
+    for row in ws.iter_rows(min_row=2):
+        row[0].font = Font(bold=True)
+        for c in row:
+            c.alignment = WRAP
+
+    _sheet(wb, "Employees",
+           ["Name", "Title", "Department", "Email", "Phone", "Location", "Source URL"],
+           [[e.get("name"), e.get("title"), e.get("department"), e.get("email"), e.get("phone"),
+             e.get("location"), e.get("source_url")] for e in sorted(employees, key=lambda e: e["name"])],
+           [26, 32, 28, 30, 18, 22, 60])
+
+    _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
+           [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]
+            for r in state.get("role_contacts", [])],
+           [32, 32, 18, 60])
+
+    _sheet(wb, "Documents",
+           ["Title", "Type", "Sensitivity", "Summary", "Security-relevant items", "File", "Pages read", "URL"],
+           [[d.get("title"), d.get("doc_type"), d.get("sensitivity"), d.get("summary"),
+             "\n".join(f"• {i}" for i in d.get("security_relevant_items", [])),
+             d.get("file_type"), d.get("pages_read"), d.get("url")] for d in docs],
+           [30, 18, 12, 50, 70, 8, 10, 60])
+
+    _sheet(wb, "Crawl Log", ["URL", "Purpose", "Status", "Items found"],
+           [[p["url"], p["purpose"], p["status"], p["found"]] for p in state.get("pages_visited", [])],
+           [80, 12, 18, 12])
+
+    wb.save(path)
+    return path

@@ -1,0 +1,29 @@
+"""Tool 2: Web search through Tavily (via the langchain-tavily integration)."""
+
+from __future__ import annotations
+
+from langchain_tavily import TavilySearch
+
+from ..config import require_keys
+
+
+class SearchError(RuntimeError):
+    pass
+
+
+def web_search(query: str, max_results: int = 5, include_domains: list[str] | None = None) -> list[dict]:
+    """Return a list of {title, url, content} dicts. Raises SearchError on API failure."""
+    require_keys()
+    tool = TavilySearch(max_results=max_results, include_domains=include_domains or None)
+    try:
+        res = tool.invoke({"query": query})
+    except Exception as e:  # network errors, quota, invalid key...
+        raise SearchError(f"Tavily search failed for {query!r}: {e}") from e
+    if isinstance(res, str):  # the tool returns an error string instead of raising in some cases
+        raise SearchError(res)
+    if isinstance(res, dict) and res.get("error"):
+        raise SearchError(str(res["error"]))
+    return [
+        {"title": r.get("title", ""), "url": r.get("url", ""), "content": (r.get("content") or "")[:500]}
+        for r in res.get("results", [])
+    ]

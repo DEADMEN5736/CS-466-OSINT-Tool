@@ -1,0 +1,138 @@
+# OSINT Recon — LLM-powered passive reconnaissance
+
+**CS 466/566 Final Project: LLMs and Agentic AI Applications**
+
+Give the tool a **physical street address** (and optionally a company name). It finds the organization at that address and its official website. It then crawls that site within strict scope limits and uses an LLM to pull out **employees (name, title, department, email, phone)**, **role mailboxes**, and **handbooks/policies** along with their security-relevant details. Everything is delivered as an **Excel report**.
+
+This automates the first phase of a penetration test, reconnaissance, which is normally hours of manual browsing.
+
+> ⚠️ **Authorized use only.** Run this only against organizations you have permission to assess. The tool is passive: it reads public pages, honors `robots.txt`, rate-limits itself, and refuses to leave the target's domain.
+
+---
+
+## Architecture (LangGraph)
+
+```
+validate_input ──(invalid)──────────────────────────────► fail
+     │
+  geocode ──(website known from OpenStreetMap)──┐
+     │ (needs search)                           │
+resolve_target ──(no website found)─────────────┼──────► fail
+     │                                          │
+     └──────────────► discover ◄────────────────┘
+                         │ ──(nothing found)──────┐
+            ┌────────────┴────────────┐           │
+     extract_people          analyze_documents    │   (parallel branches)
+            └────────────┬────────────┘           │
+                     summarize ◄──────────────────┘
+                         │
+                       export ──► Excel (.xlsx)
+```
+
+| Node | What it does | LLM? |
+|---|---|---|
+| `validate_input` | Guardrail: requires an authorization acknowledgement, validates the address, checks API keys | – |
+| `geocode` | **Tool 1:** OpenStreetMap Nominatim + Overpass map the address to coordinates and the organizations there | – |
+| `resolve_target` | **Tool 2:** Tavily web search, then the **LLM reasons** about which organization and official website is the target | ✅ |
+| `discover` | **Tool 3:** scope-locked crawler. Gathers homepage links, sitemaps and domain-restricted Tavily searches, then ranks the URLs | – |
+| `extract_people` | Fetches people pages, and the **LLM returns `PageExtraction`** (structured output) | ✅ |
+| `analyze_documents` | **Tool 4:** HTML/PDF reader. The **LLM returns `DocumentAnalysis`** for each handbook or policy | ✅ |
+| `summarize` | Infers the email format deterministically, then the **LLM writes `ReconSummary`** | ✅ |
+| `export` | Writes a 5-sheet Excel workbook | – |
+
+### Advanced features implemented
+1. **LangGraph routing and orchestration.** Conditional routing after validation, geocoding, target resolution and discovery. A **parallel fan-out/fan-in** runs people extraction and document analysis at the same time, and a list reducer (`Annotated[list, operator.add]`) merges their state.
+2. **Structured output with Pydantic.** Every LLM call returns a validated model (`TargetCompany`, `PageExtraction`, `DocumentAnalysis`, `ReconSummary`). Validators normalize emails, URLs and names.
+3. *(Bonus) Middleware and guardrails.* Model fallback (`gpt-oss-120b` → `gpt-oss-20b` via `.with_fallbacks`), scope enforcement, robots.txt, rate limiting, size caps, and a **hallucination guard** that drops any email or phone number the LLM reports unless it literally appears on the source page.
+
+### Error handling
+- Geocoding/search/HTTP failures are caught per call and logged. The run continues with whatever data it has.
+- An address that isn't found or a website that can't be resolved routes to the `fail` node with a clear message.
+- Out-of-scope URLs and redirects, robots.txt blocks, oversized responses and malformed PDFs are all caught.
+- LLM failures fall back to the second model, and if both fail, that page is skipped and recorded.
+- Missing API keys are reported up front.
+
+---
+
+## Setup
+
+Requires Python 3.11+ (tested on 3.13).
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env      # then put your keys in .env
+```
+
+Keys needed (both have free tiers):
+- `GROQ_API_KEY` from https://console.groq.com
+- `TAVILY_API_KEY` from https://tavily.com
+
+## Run
+
+**Web UI (demo):**
+```powershell
+streamlit run src/app.py
+```
+
+**CLI:**
+```powershell
+python src/main.py "1501 W Bradley Ave, Peoria, IL 61625" --company "Bradley University" --authorized --max-pages 12
+```
+
+Reports are saved to `output/osint_<domain>_<timestamp>.xlsx`.
+
+**Tests (offline, no keys needed):**
+```powershell
+python -m pytest -q
+```
+
+## Excel report
+
+| Sheet | Contents |
+|---|---|
+| Summary | Target, scope, counts, inferred email format, executive summary, risks, recommendations, errors |
+| Employees | Name, title, department, email, phone, location, source URL |
+| Role Contacts | Shared mailboxes and phone lines (help desk, HR, offices) |
+| Documents | Handbook/policy title, type, sensitivity, summary, security-relevant items, URL |
+| Crawl Log | Every URL fetched, why, and the outcome |
+
+## Configuration (`.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OSINT_PRIMARY_MODEL` | `openai/gpt-oss-120b` | Groq model used first |
+| `OSINT_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used if the primary errors (rate limit, outage) |
+| `OSINT_MAX_PAGES` | `15` | Page budget (60% people, 40% documents) |
+| `OSINT_REQUEST_DELAY` | `1.0` | Seconds between requests to the target |
+
+## Project layout
+
+```
+src/
+  app.py              Streamlit UI
+  main.py             CLI
+  osint/
+    graph.py          LangGraph workflow (nodes, routing, state)
+    models.py         Pydantic structured-output models
+    llm.py            Groq LLMs with fallback
+    analysis.py       Hallucination guard + email-format inference
+    export.py         Excel writer
+    config.py         Settings / env
+    tools/
+      geocode.py      OpenStreetMap Nominatim + Overpass
+      search.py       Tavily web search
+      crawler.py      Scoped, polite fetcher; sitemap/link discovery; HTML/PDF text
+tests/test_offline.py
+```
+
+## Limitations and future work
+- Version 1 stays on the target's own website. LinkedIn and other third-party sources are out of scope, partly because their terms forbid scraping.
+- JavaScript-rendered directories aren't executed (no headless browser).
+- The Groq free tier has tight token-per-minute limits, so large page budgets slow down while it retries and falls back.
+- Possible additions: RAG over downloaded handbooks for Q&A, breach-data and DNS/subdomain enumeration, a Postgres-backed history of runs.
+
+## Acknowledgements
+- Built with LangChain, LangGraph, Groq, Tavily, OpenStreetMap (Nominatim/Overpass, © OpenStreetMap contributors), BeautifulSoup, pypdf, openpyxl and Streamlit.
+- **AI assistance:** Significant parts of the code and documentation were written with Claude (Anthropic) as a coding assistant, under the author's direction. The author reviewed and tested all code.

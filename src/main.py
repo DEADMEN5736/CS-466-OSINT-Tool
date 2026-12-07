@@ -1,0 +1,47 @@
+"""Command-line entry point.
+
+Usage:
+    python src/main.py "1501 W Bradley Ave, Peoria, IL 61625" --company "Bradley University" --authorized
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from osint.graph import get_graph, initial_state
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="LLM-powered OSINT recon: physical address -> Excel intel report")
+    ap.add_argument("address", help="Street address of the target organization")
+    ap.add_argument("--company", help="Optional company name to disambiguate multi-tenant buildings")
+    ap.add_argument("--max-pages", type=int, default=None, help="Page budget for the crawl (default from config)")
+    ap.add_argument("--authorized", action="store_true",
+                    help="Confirm you are authorized to perform reconnaissance against this target")
+    args = ap.parse_args(argv)
+
+    state = initial_state(args.address, args.company, args.authorized, args.max_pages)
+    final: dict = dict(state)
+    for update in get_graph().stream(state, stream_mode="updates"):
+        for node, delta in update.items():
+            for line in (delta or {}).get("log", []):
+                print(f"[{node}] {line}", flush=True)
+            for k, v in (delta or {}).items():
+                if isinstance(v, list) and isinstance(final.get(k), list):
+                    final[k] = final[k] + v
+                else:
+                    final[k] = v
+
+    if final.get("errors"):
+        print(f"\n{len(final['errors'])} warning(s)/error(s):")
+        for e in final["errors"][:15]:
+            print("  -", e[:200])
+    if final.get("report_path"):
+        print(f"\nReport: {final['report_path']}")
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

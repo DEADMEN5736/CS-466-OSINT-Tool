@@ -1,0 +1,510 @@
+"""LangGraph workflow: address -> organization -> website -> pages -> structured intel -> Excel.
+
+                 ┌──────────────┐
+                 │validate_input│──(invalid)──────────────────────────┐
+                 └──────┬───────┘                                     │
+                        ▼                                             │
+                 ┌──────────────┐  (website known from map data)      │
+                 │   geocode    │─────────────────────┐               │
+                 └──────┬───────┘                     │               │
+          (needs search)▼                             │               │
+                 ┌──────────────┐                     │               │
+                 │resolve_target│──(no website)───────┼───────────────┤
+                 └──────┬───────┘                     │               │
+                        ▼                             ▼               ▼
+                 ┌──────────────────────────────────────┐        ┌────────┐
+                 │               discover               │        │  fail  │
+                 └──────┬──────────────────────┬────────┘        └────────┘
+                (parallel fan-out)             │(nothing found)
+            ┌───────────┴───────────┐          │
+            ▼                       ▼          │
+     ┌──────────────┐     ┌─────────────────┐  │
+     │extract_people│     │analyze_documents│  │
+     └──────┬───────┘     └────────┬────────┘  │
+            └───────────┬──────────┘           │
+                        ▼                      │
+                 ┌──────────────┐◄─────────────┘
+                 │  summarize   │
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────┐
+                 │    export    │
+                 └──────────────┘
+"""
+
+from __future__ import annotations
+
+import difflib
+import math
+import operator
+import threading
+from datetime import datetime
+from typing import Annotated, Any, Literal, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from . import analysis
+from .config import SETTINGS, ConfigError, require_keys
+from .export import write_report
+from .llm import structured
+from .models import (
+    DocumentAnalysis,
+    DocumentRecord,
+    EmployeeRecord,
+    OrgCandidate,
+    PageExtraction,
+    ReconSummary,
+    RoleContactRecord,
+    TargetCompany,
+)
+from .tools.crawler import (
+    DOC_KEYWORDS,
+    PEOPLE_KEYWORDS,
+    FetchError,
+    OutOfScopeError,
+    ScopedFetcher,
+    in_scope,
+    is_crawlable,
+    parse_sitemap,
+    pdf_to_text,
+    pick_diverse,
+    registered_domain,
+    score_url,
+)
+from .tools.geocode import GeocodeError, geocode_address
+from .tools.search import SearchError, web_search
+
+
+# --------------------------------------------------------------------------- state
+
+class ReconState(TypedDict, total=False):
+    # inputs
+    address: str
+    company_name: str | None
+    authorized: bool
+    max_pages: int
+    # geocode / target
+    location: dict
+    candidates: list[dict]
+    target: dict
+    scope_domain: str
+    # discovery
+    people_urls: list[str]
+    doc_urls: list[str]
+    # results (lists merged across parallel branches)
+    employees: Annotated[list[dict], operator.add]
+    role_contacts: Annotated[list[dict], operator.add]
+    documents: Annotated[list[dict], operator.add]
+    pages_visited: Annotated[list[dict], operator.add]
+    errors: Annotated[list[str], operator.add]
+    log: Annotated[list[str], operator.add]
+    # final
+    email_format: dict
+    summary: dict
+    report_path: str
+    status: Literal["ok", "failed"]
+
+
+_fetchers: dict[str, ScopedFetcher] = {}
+_fetchers_lock = threading.Lock()
+
+
+def _fetcher(scope: str) -> ScopedFetcher:
+    """One shared fetcher per domain so parallel branches share the same rate limit."""
+    with _fetchers_lock:
+        if scope not in _fetchers:
+            _fetchers[scope] = ScopedFetcher(scope)
+        return _fetchers[scope]
+
+
+def _similar(a: str, b: str) -> float:
+    a, b = a.lower().strip(), b.lower().strip()
+    if a in b or b in a:
+        return 1.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+# --------------------------------------------------------------------------- nodes
+
+def validate_input(state: ReconState) -> dict:
+    """Guardrail node: reject empty/garbage input and require an explicit authorization ack."""
+    address = (state.get("address") or "").strip()
+    company = (state.get("company_name") or "").strip() or None
+    problems = []
+    if not state.get("authorized"):
+        problems.append("Authorization not confirmed. Only run reconnaissance against targets you are permitted to assess.")
+    if len(address) < 5:
+        problems.append("Address is empty or too short.")
+    elif len(address) > 300:
+        problems.append("Address is too long (max 300 characters).")
+    elif address.lower().startswith(("http://", "https://")):
+        problems.append("Please enter a physical street address, not a URL.")
+    if company and len(company) > 120:
+        problems.append("Company name is too long.")
+    try:
+        require_keys()
+    except ConfigError as e:
+        problems.append(str(e))
+    if problems:
+        return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
+    return {"address": address, "company_name": company, "status": "ok",
+            "max_pages": int(state.get("max_pages") or SETTINGS.max_pages),
+            "log": [f"Input accepted: address={address!r}" + (f", company={company!r}" if company else "")]}
+
+
+def geocode(state: ReconState) -> dict:
+    try:
+        geo = geocode_address(state["address"], state.get("company_name"))
+    except GeocodeError as e:
+        return {"location": {}, "candidates": [], "errors": [str(e)], "log": [f"Geocoding failed: {e}"]}
+
+    cands = [c.model_dump() for c in geo.candidates]
+    update: dict[str, Any] = {
+        "location": {"lat": geo.lat, "lon": geo.lon, "display_name": geo.display_name},
+        "candidates": cands,
+        "log": [f"Geocoded to {geo.display_name} ({geo.lat:.5f}, {geo.lon:.5f}); "
+                f"{len(cands)} organization(s) on the map nearby, {sum(1 for c in cands if c['website'])} with websites."],
+    }
+
+    # Can we pick the target straight from map data (no LLM/search needed)?
+    company = state.get("company_name")
+    with_site = [OrgCandidate(**c) for c in cands if c["website"]]
+    chosen = None
+    if company:
+        scored = sorted(with_site, key=lambda c: _similar(company, c.name), reverse=True)
+        if scored and _similar(company, scored[0].name) >= 0.8:
+            chosen = scored[0]
+    elif with_site and (with_site[0].distance_m or 0) <= 50:
+        chosen = with_site[0]
+    if chosen:
+        update["target"] = TargetCompany(name=chosen.name, website=chosen.website, confidence="high",
+                                         reasoning="Matched directly from OpenStreetMap data at this address.").model_dump()
+        update["log"].append(f"Target identified from map data: {chosen.name} -> {chosen.website}")
+    return update
+
+
+def resolve_target(state: ReconState) -> dict:
+    """Agentic step: web search + LLM reasoning to decide which organization / website is the target."""
+    company = state.get("company_name")
+    address = state.get("location", {}).get("display_name") or state["address"]
+    queries = [f"{company} {address} official website"] if company else [f"company office located at {state['address']}"]
+    results, errors = [], []
+    for q in queries:
+        try:
+            results += web_search(q, max_results=6)
+        except SearchError as e:
+            errors.append(str(e))
+    cands = state.get("candidates", [])[:10]
+    if not results and not cands:
+        return {"errors": errors + ["No search results or map candidates to identify the target."],
+                "log": ["Could not resolve target organization."]}
+
+    prompt = (
+        "You are assisting an authorized OSINT reconnaissance engagement. Identify the organization the user is "
+        "targeting and its OFFICIAL website root URL (not a directory, review, social media or news site).\n\n"
+        f"Street address: {state['address']}\nGeocoded as: {address}\n"
+        f"Company name given by user: {company or '(none - choose the most prominent organization at this address)'}\n\n"
+        f"Organizations on the map near the address:\n" +
+        "\n".join(f"- {c['name']} ({c['category']}) website={c['website']} distance={c['distance_m']}m" for c in cands) +
+        "\n\nWeb search results:\n" +
+        "\n".join(f"- {r['title']} | {r['url']} | {r['content'][:200]}" for r in results) +
+        "\n\nIf no official website can be determined, set website to null and confidence to low."
+    )
+    try:
+        target: TargetCompany = structured(TargetCompany).invoke(prompt)
+    except Exception as e:
+        return {"errors": errors + [f"LLM failed while resolving target: {e}"], "log": ["LLM target resolution failed."]}
+    return {"target": target.model_dump(), "errors": errors,
+            "log": [f"LLM resolved target: {target.name} -> {target.website} ({target.confidence}): {target.reasoning}"]}
+
+
+def discover(state: ReconState) -> dict:
+    """Build a prioritized list of in-scope pages: homepage links + sitemaps + scoped web search."""
+    target = state["target"]
+    root = target["website"].rstrip("/") + "/"
+    scope = registered_domain(root)
+    fetcher = _fetcher(scope)
+    errors, log = [], [f"Scope locked to *.{scope} (robots.txt honored, {SETTINGS.request_delay}s between requests)."]
+    found: dict[str, int] = {}  # url -> bonus
+
+    def add(url: str, bonus: int = 0):
+        if in_scope(url, scope) and is_crawlable(url):
+            found[url] = max(found.get(url, 0), bonus)
+
+    # 1. homepage links
+    try:
+        home = fetcher.fetch_page(root)
+        for link in home.links:
+            add(link)
+        log.append(f"Homepage: {len(home.links)} links.")
+    except (FetchError, OutOfScopeError) as e:
+        errors.append(str(e))
+
+    # 2. sitemaps (pick the most relevant child sitemaps from an index)
+    try:
+        sitemaps = fetcher.sitemaps_from_robots(root) or [root + "sitemap.xml"]
+        queue, fetched = list(sitemaps), 0
+        while queue and fetched < 5:
+            sm = queue.pop(0)
+            try:
+                children, pages = parse_sitemap(fetcher.get(sm).text)
+            except (FetchError, OutOfScopeError) as e:
+                errors.append(f"Sitemap skipped: {e}")
+                continue
+            fetched += 1
+            ranked = sorted(children, key=lambda u: -(score_url(u, PEOPLE_KEYWORDS) + score_url(u, DOC_KEYWORDS)
+                                                       + (2 if "page" in u else 0)))
+            queue += [c for c in ranked if score_url(c, PEOPLE_KEYWORDS) + score_url(c, DOC_KEYWORDS) > 0 or "page" in c][:4]
+            for p in pages:
+                add(p)
+        log.append(f"Sitemaps read: {fetched}.")
+    except Exception as e:  # sitemaps are optional
+        errors.append(f"Sitemap discovery failed: {e}")
+
+    # 3. scoped web search (Tavily restricted to the target's domain)
+    org = target["name"]
+    searches = [
+        (f"{org} staff directory", "people"),
+        (f"{org} leadership team contact", "people"),
+        (f"{org} employee handbook", "doc"),
+        (f"{org} faculty staff handbook policy pdf", "doc"),
+        (f"{org} information technology acceptable use policy", "doc"),
+    ]
+    search_hits = {"people": set(), "doc": set()}
+    for q, kind in searches:
+        try:
+            for r in web_search(q, max_results=5, include_domains=[scope]):
+                if in_scope(r["url"], scope) and is_crawlable(r["url"]):
+                    search_hits[kind].add(r["url"])
+        except SearchError as e:
+            errors.append(str(e))
+    log.append(f"Scoped search hits: {len(search_hits['people'])} people pages, {len(search_hits['doc'])} documents.")
+
+    max_pages = state.get("max_pages") or SETTINGS.max_pages
+    people_budget = max(1, math.ceil(max_pages * 0.6))
+    doc_budget = max(1, max_pages - people_budget)
+
+    people_scored = [(score_url(u, PEOPLE_KEYWORDS), u) for u in found]
+    people_scored += [(score_url(u, PEOPLE_KEYWORDS) + 8, u) for u in search_hits["people"]]
+    doc_scored = [(score_url(u, DOC_KEYWORDS), u) for u in found]
+    doc_scored += [(score_url(u, DOC_KEYWORDS) + 8, u) for u in search_hits["doc"]]
+
+    doc_urls = pick_diverse(doc_scored, doc_budget)
+    people_urls = [u for u in pick_diverse(people_scored, people_budget + len(doc_urls)) if u not in doc_urls][:people_budget]
+    log.append(f"Selected {len(people_urls)} people pages and {len(doc_urls)} document pages "
+               f"from {len(found) + sum(len(v) for v in search_hits.values())} candidate URLs.")
+    return {"scope_domain": scope, "people_urls": people_urls, "doc_urls": doc_urls, "errors": errors, "log": log}
+
+
+EXTRACT_PROMPT = """You are extracting OSINT for an authorized penetration test of {org}.
+From the web page below, list:
+  1. employees: REAL named individuals who work for {org} (staff, faculty, executives, board).
+     Use the person's full name, never a job title as the name. Skip students, alumni, news subjects and
+     guest speakers unless they are clearly employees. Copy emails and phone numbers exactly as written.
+  2. role_contacts: shared/role mailboxes or phone lines (help desk, HR, dean's office, admissions...).
+Do NOT invent anything. If a field is not on the page, leave it null. If there are no people, return empty lists.
+
+Page URL: {url}
+Page text:
+{text}"""
+
+
+def extract_people(state: ReconState) -> dict:
+    org, scope = state["target"]["name"], state["scope_domain"]
+    fetcher, extractor = _fetcher(scope), structured(PageExtraction)
+    employees, roles, visited, errors = {}, [], [], []
+    dropped = 0
+    for url in state.get("people_urls", []):
+        try:
+            page = fetcher.fetch_page(url)
+        except (FetchError, OutOfScopeError) as e:
+            errors.append(str(e))
+            visited.append({"url": url, "purpose": "people", "status": "error", "found": 0})
+            continue
+        if page.content_type != "html" or len(page.text) < 50:
+            visited.append({"url": url, "purpose": "people", "status": "skipped (not HTML)", "found": 0})
+            continue
+        text = page.text[: SETTINGS.max_page_chars]
+        try:
+            result: PageExtraction = extractor.invoke(EXTRACT_PROMPT.format(org=org, url=page.url, text=text))
+        except Exception as e:
+            errors.append(f"LLM extraction failed on {url}: {e}")
+            visited.append({"url": url, "purpose": "people", "status": "llm error", "found": 0})
+            continue
+        for emp in result.employees:
+            email, phone = analysis.verify_contact(emp.email, emp.phone, page.text)
+            dropped += int(bool(emp.email and not email)) + int(bool(emp.phone and not phone))
+            rec = EmployeeRecord(**{**emp.model_dump(), "email": email, "phone": phone, "source_url": page.url})
+            key = rec.name.lower()
+            if key in employees:  # merge: keep the first non-empty value of each field
+                old = employees[key]
+                employees[key] = old.model_copy(update={k: v for k, v in rec.model_dump().items()
+                                                        if v and not getattr(old, k)})
+            else:
+                employees[key] = rec
+        for rc in result.role_contacts:
+            email, phone = analysis.verify_contact(rc.email, rc.phone, page.text)
+            if email or phone:
+                roles.append(RoleContactRecord(label=rc.label, email=email, phone=phone, source_url=page.url).model_dump())
+        visited.append({"url": page.url, "purpose": "people", "status": "ok", "found": len(result.employees)})
+    log = [f"People extraction: {len(employees)} unique individuals, {len(roles)} role contacts "
+           f"from {len(visited)} pages."]
+    if dropped:
+        log.append(f"Hallucination guard removed {dropped} email/phone value(s) not present on the source page.")
+    return {"employees": [e.model_dump() for e in employees.values()], "role_contacts": roles,
+            "pages_visited": visited, "errors": errors, "log": log}
+
+
+DOC_PROMPT = """You are reviewing a document published by {org} as part of an authorized penetration test /
+OSINT assessment. Summarize it and list concrete facts that an attacker could use (help-desk procedures,
+password/MFA rules, physical access and badges, VPN/remote access, software and vendors in use, approval
+chains, who to contact for what). Rate sensitivity: high if it reveals internal procedures or security
+controls, medium if it reveals org structure/processes, low if it is generic public information.
+If the text is not really a handbook/policy document, set doc_type to "other".
+
+Source: {url}
+Text:
+{text}"""
+
+
+def analyze_documents(state: ReconState) -> dict:
+    org, scope = state["target"]["name"], state["scope_domain"]
+    fetcher, analyzer = _fetcher(scope), structured(DocumentAnalysis)
+    docs, visited, errors = [], [], []
+    for url in state.get("doc_urls", []):
+        try:
+            page = fetcher.fetch_page(url)
+            pages_read = None
+            if page.content_type == "pdf":
+                text, pages_read = pdf_to_text(page.raw, SETTINGS.max_pdf_pages)
+            else:
+                text = page.text
+        except (FetchError, OutOfScopeError) as e:
+            errors.append(str(e))
+            visited.append({"url": url, "purpose": "document", "status": "error", "found": 0})
+            continue
+        if len(text) < 200:
+            visited.append({"url": url, "purpose": "document", "status": "skipped (no text)", "found": 0})
+            continue
+        try:
+            result: DocumentAnalysis = analyzer.invoke(
+                DOC_PROMPT.format(org=org, url=page.url, text=text[: SETTINGS.max_page_chars]))
+        except Exception as e:
+            errors.append(f"LLM document analysis failed on {url}: {e}")
+            visited.append({"url": url, "purpose": "document", "status": "llm error", "found": 0})
+            continue
+        docs.append(DocumentRecord(**result.model_dump(), url=page.url, file_type=page.content_type,
+                                   pages_read=pages_read).model_dump())
+        visited.append({"url": page.url, "purpose": "document", "status": "ok", "found": 1})
+    relevant = [d for d in docs if d["doc_type"] != "other"]
+    return {"documents": docs, "pages_visited": visited, "errors": errors,
+            "log": [f"Document analysis: {len(docs)} analyzed, {len(relevant)} handbooks/policies identified."]}
+
+
+def summarize(state: ReconState) -> dict:
+    employees = state.get("employees", [])
+    pairs = [(e["name"], e["email"]) for e in employees if e.get("email")]
+    fmt = analysis.infer_email_format(pairs)
+    docs = state.get("documents", [])
+    depts = sorted({e["department"] for e in employees if e.get("department")})[:25]
+    prompt = (
+        f"Write the executive summary of an authorized OSINT reconnaissance of {state['target']['name']} "
+        f"({state['target']['website']}). Be factual and concise; this goes to the client.\n\n"
+        f"Named individuals found: {len(employees)} ({sum(1 for e in employees if e.get('email'))} with email, "
+        f"{sum(1 for e in employees if e.get('phone'))} with phone)\n"
+        f"Departments seen: {', '.join(depts) or 'n/a'}\n"
+        f"Role mailboxes: {', '.join(sorted({r['email'] for r in state.get('role_contacts', []) if r.get('email')})[:15]) or 'n/a'}\n"
+        f"Email format analysis: {fmt}\n"
+        f"Documents: " + "; ".join(
+            f"{d['title']} [{d['doc_type']}, sensitivity {d['sensitivity']}]: {' | '.join(d['security_relevant_items'][:4])}"
+            for d in docs[:10]) +
+        "\n\nGive key social-engineering / exposure risks and defensive recommendations. "
+        "Set email_format to a short human description of the inferred pattern, or null if unknown."
+    )
+    try:
+        summary = structured(ReconSummary).invoke(prompt).model_dump()
+    except Exception as e:
+        summary = ReconSummary(executive_summary=f"(LLM summary unavailable: {e})",
+                               email_format=fmt.get("description")).model_dump()
+        return {"email_format": fmt, "summary": summary, "errors": [f"Summary LLM failed: {e}"],
+                "log": ["Summary generation failed; using fallback."]}
+    if fmt.get("description"):  # prefer the deterministic answer over the LLM's guess
+        summary["email_format"] = f"{fmt['description']} - {fmt['matches']}/{fmt['tested']} verified addresses"
+    return {"email_format": fmt, "summary": summary, "log": ["Executive summary written."]}
+
+
+def export(state: ReconState) -> dict:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = (state.get("scope_domain") or "target").replace(".", "_")
+    path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
+    try:
+        write_report(state, path)
+    except Exception as e:
+        return {"errors": [f"Excel export failed: {e}"], "log": ["Excel export failed."]}
+    return {"report_path": str(path), "log": [f"Report written to {path}"]}
+
+
+def fail(state: ReconState) -> dict:
+    return {"status": "failed", "log": ["Run stopped - see errors."]}
+
+
+# --------------------------------------------------------------------------- routing
+
+def route_after_validate(state: ReconState) -> str:
+    return "fail" if state.get("status") == "failed" else "geocode"
+
+
+def route_after_geocode(state: ReconState) -> str:
+    if state.get("target", {}).get("website"):
+        return "discover"
+    if not state.get("location") and not state.get("company_name"):
+        return "fail"  # address not found and nothing else to search for
+    return "resolve_target"
+
+
+def route_after_resolve(state: ReconState) -> str:
+    return "discover" if state.get("target", {}).get("website") else "fail"
+
+
+def route_after_discover(state: ReconState) -> list[str] | str:
+    if not state.get("people_urls") and not state.get("doc_urls"):
+        return "summarize"
+    return ["extract_people", "analyze_documents"]  # parallel fan-out
+
+
+# --------------------------------------------------------------------------- build
+
+def build_graph():
+    g = StateGraph(ReconState)
+    for name, fn in [("validate_input", validate_input), ("geocode", geocode), ("resolve_target", resolve_target),
+                     ("discover", discover), ("extract_people", extract_people),
+                     ("analyze_documents", analyze_documents), ("summarize", summarize),
+                     ("export", export), ("fail", fail)]:
+        g.add_node(name, fn)
+    g.add_edge(START, "validate_input")
+    g.add_conditional_edges("validate_input", route_after_validate, ["geocode", "fail"])
+    g.add_conditional_edges("geocode", route_after_geocode, ["discover", "resolve_target", "fail"])
+    g.add_conditional_edges("resolve_target", route_after_resolve, ["discover", "fail"])
+    g.add_conditional_edges("discover", route_after_discover, ["extract_people", "analyze_documents", "summarize"])
+    g.add_edge(["extract_people", "analyze_documents"], "summarize")  # join: waits for both branches
+    g.add_edge("summarize", "export")
+    g.add_edge("export", END)
+    g.add_edge("fail", END)
+    return g.compile()
+
+
+GRAPH = None
+
+
+def get_graph():
+    global GRAPH
+    if GRAPH is None:
+        GRAPH = build_graph()
+    return GRAPH
+
+
+def initial_state(address: str, company_name: str | None = None, authorized: bool = False,
+                  max_pages: int | None = None) -> ReconState:
+    return ReconState(address=address, company_name=company_name, authorized=authorized,
+                      max_pages=max_pages or SETTINGS.max_pages,
+                      employees=[], role_contacts=[], documents=[], pages_visited=[], errors=[], log=[])

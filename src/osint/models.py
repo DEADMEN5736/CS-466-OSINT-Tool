@@ -1,0 +1,132 @@
+"""Pydantic models: the structured-output contract between the LLM and the rest of the app."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+EMAIL_RE = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+
+
+# ---------- Target resolution ----------
+
+class TargetCompany(BaseModel):
+    """The organization the LLM decided is the target, plus its official website."""
+
+    name: str = Field(description="Official organization name")
+    website: str | None = Field(None, description="Official website root URL, e.g. https://www.example.com")
+    confidence: Literal["high", "medium", "low"] = "medium"
+    reasoning: str = Field("", description="One or two sentences explaining the choice")
+
+    @field_validator("website")
+    @classmethod
+    def normalize_website(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        v = v.strip()
+        if not v.startswith(("http://", "https://")):
+            v = "https://" + v
+        return v
+
+
+class OrgCandidate(BaseModel):
+    """An organization found at (or near) the geocoded address."""
+
+    name: str
+    category: str = ""
+    website: str | None = None
+    distance_m: float | None = None
+    source: str = "OpenStreetMap"
+
+
+# ---------- Extraction ----------
+
+class Employee(BaseModel):
+    """A named individual found on the target's website."""
+
+    name: str = Field(description="Full personal name of a real individual. Never a job title or department.")
+    title: str | None = Field(None, description="Job title / position")
+    department: str | None = Field(None, description="Department, office or team")
+    email: str | None = None
+    phone: str | None = None
+    location: str | None = Field(None, description="Office / building / room if listed")
+
+    @field_validator("email")
+    @classmethod
+    def valid_email(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().removeprefix("mailto:").lower()
+        return v if EMAIL_RE.match(v) else None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v: str) -> str:
+        v = re.sub(r"\s+['’‘`]\d{2}\b", "", v)  # alumni class years: "Jane Doe ’18"
+        return re.sub(r"\s+", " ", v).strip(" ,")
+
+
+class RoleContact(BaseModel):
+    """A shared / role-based mailbox or phone line (helpdesk@, hr@, dean's office)."""
+
+    label: str = Field(description="What the contact is for, e.g. 'IT Help Desk', 'HR'")
+    email: str | None = None
+    phone: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def valid_email(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().removeprefix("mailto:").lower()
+        return v if EMAIL_RE.match(v) else None
+
+
+class PageExtraction(BaseModel):
+    """Structured output of the people-extraction LLM call for one page."""
+
+    employees: list[Employee] = Field(default_factory=list)
+    role_contacts: list[RoleContact] = Field(default_factory=list)
+
+
+class DocumentAnalysis(BaseModel):
+    """Structured output of the document-analysis LLM call (handbooks, policies)."""
+
+    title: str = Field(description="Document title")
+    doc_type: Literal["employee handbook", "student handbook", "faculty handbook", "policy",
+                      "IT/security policy", "org chart", "other"] = "other"
+    summary: str = Field(description="2-4 sentence neutral summary")
+    security_relevant_items: list[str] = Field(
+        default_factory=list,
+        description=("Facts an authorized penetration tester would note: IT/help-desk processes, "
+                     "password or MFA rules, badge/physical access, remote access/VPN, software in use, "
+                     "reporting chains, vendor names, social-engineering pretext material."),
+    )
+    sensitivity: Literal["low", "medium", "high"] = "low"
+
+
+class ReconSummary(BaseModel):
+    """Final executive summary produced by the LLM over all findings."""
+
+    executive_summary: str
+    email_format: str | None = Field(None, description="Inferred email address pattern, e.g. first initial + last name")
+    key_risks: list[str] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
+
+
+# ---------- Internal records (not LLM output) ----------
+
+class EmployeeRecord(Employee):
+    source_url: str
+
+
+class RoleContactRecord(RoleContact):
+    source_url: str
+
+
+class DocumentRecord(DocumentAnalysis):
+    url: str
+    file_type: str = "html"
+    pages_read: int | None = None

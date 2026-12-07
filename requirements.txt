@@ -1,0 +1,14 @@
+langchain>=1.0
+langchain-core>=1.0
+langchain-groq>=1.0
+langchain-tavily>=0.2
+langgraph>=1.0
+pydantic>=2.7
+python-dotenv>=1.0
+requests>=2.31
+beautifulsoup4>=4.12
+pypdf>=4.0
+openpyxl>=3.1
+streamlit>=1.35
+pytest>=8.0
+pandas>=2.0

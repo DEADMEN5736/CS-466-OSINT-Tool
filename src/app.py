@@ -12,6 +12,7 @@ import streamlit as st
 
 from osint.analysis import target_category
 from osint.config import SETTINGS, run_config, tracing_enabled
+from osint.llm import RESERVE_MODELS
 from osint.export import list_runs, load_run, write_report
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
@@ -47,7 +48,9 @@ with st.sidebar:
     authorized = st.checkbox("I am authorized to assess this target")
     run = st.button("Run reconnaissance", type="primary", use_container_width=True)
     st.divider()
-    st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}` (Groq)")
+    reserve = ", ".join(f"`{m}`" for m in RESERVE_MODELS)
+    st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}`"
+                + (f" → reserve {reserve}" if reserve else "") + " (Groq)")
     st.markdown("**LangSmith tracing:** " + ("🟢 on" if tracing_enabled() else "⚪ off"))
     runs = list_runs(SETTINGS.output_dir)
     if runs:
@@ -198,7 +201,8 @@ with report_tab:
                 st.dataframe(pd.DataFrame([{"host": h["host"], "why interesting": ", ".join(h["tags"])}
                                            for h in subs["hosts"]]), use_container_width=True, hide_index=True)
             else:
-                st.write("Not available (crt.sh unreachable or no certificates).")
+                st.write("Not available: crt.sh was unreachable, or this saved run predates the lookup."
+                         if "subdomains" not in result or result.get("subdomains") == {} else "No certificates found.")
         with tabs[5]:
             st.dataframe(pd.DataFrame(result.get("pages_visited", [])), use_container_width=True, hide_index=True)
         with tabs[6]:

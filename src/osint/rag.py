@@ -122,6 +122,12 @@ def use_local_model(model: str) -> bool:
         return _USER_OFFLINE == "1"
     cached = is_cached(model)
     _set_offline(cached)
+    try:  # the per-load "Loading weights: 100%|...|" bar clutters the CLI and the Streamlit log
+        from transformers.utils import logging as hf_logging
+
+        hf_logging.disable_progress_bar()
+    except Exception:
+        pass
     return cached
 
 

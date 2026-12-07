@@ -46,7 +46,11 @@ def _finished_run(tmp_path):
             {"title": "Predictable email address format", "severity": "medium", "category": "people exposure",
              "evidence": "flast", "recommendation": "MFA", "source": "automated check"}]},
     }
+    from osint.orgchart import infer_org_chart
     from osint.pretext import pretext_risks
+    state["employees"].append({"name": "Cat Boss", "title": "Vice President for Information Technology",
+                               "source_url": "https://www.x.edu/it"})
+    state["org_chart"] = infer_org_chart(state["employees"])
     state["pretexts"] = pretext_risks(state)
     state["audit"] = [{"time": "2026-12-07T10:00:00", "kind": "target", "service": "www.x.edu",
                        "url": "https://www.x.edu/it", "outcome": "HTTP 200", "detail": ""}]
@@ -63,6 +67,7 @@ def test_finished_run_renders(tmp_path):
     assert not at.exception
     assert any("T1589.002" in m.value for m in at.markdown)          # ATT&CK link on the finding
     assert any("Likely scenario" in m.value for m in at.markdown)    # pretext risks rendered
+    assert at.get("graphviz_chart")                                    # org chart drawn
 
 
 def test_suggested_question_buttons_ask_the_agent(tmp_path, monkeypatch):

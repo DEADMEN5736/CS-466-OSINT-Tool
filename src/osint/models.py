@@ -166,6 +166,8 @@ class EmployeeRecord(Employee):
     profile_url: str | None = None
     enriched_from: str | None = None
     email_inferred: str | None = None  # pattern-based guess; never mixed into `email`
+    manager: str | None = None  # inferred from titles (osint/orgchart.py), a hypothesis
+    direct_reports: list[str] = Field(default_factory=list)
 
 
 class RoleContactRecord(RoleContact):

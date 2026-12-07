@@ -11,6 +11,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .audit import describe as describe_audit
+from .orgchart import direct_reports
 from .attack import coverage, label as attack_label, map_finding
 from .analysis import exposure_score, high_value_targets, target_category
 
@@ -177,6 +178,13 @@ def write_report(state: dict, path: Path) -> Path:
         if color := level_fill.get(row[0].value):
             row[0].fill = PatternFill("solid", fgColor=color)
             row[0].font = Font(bold=True, color="FFFFFF")
+
+    if state.get("org_chart"):
+        _sheet(wb, "Org Chart (inferred)", ["Name", "Title", "Department", "Seniority level", "Reports to (inferred)",
+                                            "Why", "Direct reports"],
+               [[r["name"], r["title"], r["department"], r["level"], r["manager"], r["reason"],
+                 ", ".join(direct_reports(state["org_chart"]).get(r["name"], []))] for r in state["org_chart"]],
+               [26, 45, 30, 10, 26, 45, 60])
 
     _sheet(wb, "Role Contacts", ["Label", "Email", "Phone", "Source URL"],
            [[r.get("label"), r.get("email"), r.get("phone"), r.get("source_url")]

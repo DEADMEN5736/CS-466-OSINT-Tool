@@ -17,6 +17,7 @@ from osint.export import list_runs, load_run, person_exposure, write_report
 from osint.audit import describe as describe_audit
 from osint.attack import label as attack_label, map_finding
 from osint.privacy import redact_state
+from osint.orgchart import to_dot
 from osint.graph import get_graph, initial_state
 from osint.rag import RagError, ReconQA, list_indexes
 
@@ -178,7 +179,8 @@ with report_tab:
                         + (f" · {len(ch.get('people_not_rechecked', []))} not re-checked"
                            if ch.get("people_not_rechecked") else ""))
 
-        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors"])
+        tabs = st.tabs(["Summary", "Employees", "Role contacts", "Documents", "Infrastructure", "Crawl log", "Errors",
+                        "Org chart"])
         with tabs[0]:
             st.write(s.get("executive_summary", ""))
             if result.get("timings"):
@@ -281,6 +283,18 @@ with report_tab:
                 kinds = st.multiselect("Show", ["target", "blocked", "third-party"],
                                        ["target", "blocked", "third-party"])
                 st.dataframe(pd.DataFrame([a for a in result["audit"] if a["kind"] in kinds]),
+                             use_container_width=True, hide_index=True)
+        with tabs[7]:
+            chart = result.get("org_chart") or []
+            linked = [r for r in chart if r["manager"]]
+            if not linked:
+                st.info("No reporting lines could be inferred from the titles found.")
+            else:
+                st.caption(f"Inferred from titles, departments and listing pages for {len(linked)} of {len(chart)} "
+                           "employees - a hypothesis an attacker could form, not an official chart.")
+                names = {r["name"] for r in linked} | {r["manager"] for r in linked}
+                st.graphviz_chart(to_dot([r for r in chart if r["name"] in names]), use_container_width=True)
+                st.dataframe(pd.DataFrame(linked)[["name", "title", "manager", "reason"]],
                              use_container_width=True, hide_index=True)
         with tabs[6]:
             for e in result.get("errors", []) or ["None"]:

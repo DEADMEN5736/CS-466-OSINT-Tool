@@ -41,6 +41,7 @@ from .export import save_run, write_report
 from .audit import AUDIT
 from .privacy import purge_old_runs, redact_state
 from .pretext import pretext_risks
+from .orgchart import direct_reports, infer_org_chart
 from .audit import describe as describe_audit
 from .history import describe as describe_changes
 from .history import diff_runs, previous_run
@@ -116,6 +117,7 @@ class ReconState(TypedDict, total=False):
     injection_hits: Annotated[list[dict], operator.add]
     audit: list[dict]  # every network request of the run (osint/audit.py)
     audit_summary: dict
+    org_chart: list[dict]  # inferred reporting lines (osint/orgchart.py)
     pretexts: list[dict]  # defensive social-engineering scenario analysis (osint/pretext.py)
     redacted_report_path: str | None  # shareable copy with contact details masked
     timings: Annotated[list[dict], operator.add]  # [{node, seconds}] wall-clock per node  # prompt-injection-like text found on target pages
@@ -766,10 +768,18 @@ def summarize(state: ReconState) -> dict:
     if inferred:
         log.append(f"Inferred {len(inferred)} likely email addresses from the {fmt['pattern']} pattern "
                    f"(confidence {fmt['confidence']:.0%}); kept in a separate column.")
+    chart = infer_org_chart(state.get("employees", []))
+    reports = direct_reports(chart)
+    org_updates = [{"name": r["name"], "manager": r["manager"], "direct_reports": reports.get(r["name"], [])}
+                   for r in chart if r["manager"] or r["name"] in reports]
+    linked = sum(1 for r in chart if r["manager"])
+    if linked:
+        log.append(f"Org chart: inferred a reporting line for {linked} of {len(chart)} employees.")
     pretexts = pretext_risks({**state, "email_format": fmt})
     if pretexts:
         log.append("Pretext risks: " + ", ".join(f"{p['group']} ({p['likelihood']})" for p in pretexts))
-    return {"email_format": fmt, "summary": summary, "employees": inferred, "log": log, "pretexts": pretexts}
+    return {"email_format": fmt, "summary": summary, "employees": inferred + org_updates, "log": log,
+            "pretexts": pretexts, "org_chart": chart}
 
 
 _TITLE_STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "as", "is", "are", "by", "with",

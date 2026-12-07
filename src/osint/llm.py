@@ -146,6 +146,7 @@ class TokenBudget:
             waited += sleep_for
 
 
+
 _budgets: dict[str, TokenBudget] = {}
 _budget_lock = threading.Lock()
 
@@ -282,6 +283,38 @@ def _plan(attempts: list[tuple[str, str]], est: int) -> tuple[list[tuple[str, st
         if free:
             return free + main + [a for a in reserve if a not in free] + local, True
     return main + reserve + local, spilled
+
+
+def invoke_on_model(schema: type[T], prompt: str, model: str, retries_on_429: int = 3) -> T:
+    """One specific model, no fallback (for model comparisons). Rate-limit aware and cached."""
+    import groq
+
+    cached = _cache_get(schema, f"{model}|{prompt}")
+    if cached is not None:
+        USAGE.add(cached=1)
+        return cached
+    est = estimate_tokens(prompt)
+    method = "json_schema" if model.startswith(LOCAL_PREFIX) else "function_calling"
+    runnable = _chat(model, 0).with_structured_output(schema, method=method, include_raw=True)
+    last: Exception | None = None
+    for _ in range(retries_on_429 + 1):
+        USAGE.add(waited=_budget(model).acquire(est))
+        try:
+            out = runnable.invoke(prompt)
+        except groq.RateLimitError as e:
+            last = e
+            if is_daily_limit(str(e)):
+                break
+            time.sleep(min(retry_after_seconds(str(e)), 65))
+            continue
+        usage = getattr(out.get("raw"), "usage_metadata", None) or {}
+        _budget(model).record((usage.get("total_tokens") or est) - est)
+        USAGE.add(calls=1, tokens=usage.get("total_tokens") or est)
+        if out.get("parsed") is None:
+            raise LLMError(f"{model} returned no structured output: {out.get('parsing_error')}")
+        _cache_put(f"{model}|{prompt}", out["parsed"])
+        return out["parsed"]
+    raise LLMError(f"{model} failed: {last}")
 
 
 def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> T:

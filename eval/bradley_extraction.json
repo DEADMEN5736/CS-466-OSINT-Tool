@@ -1,0 +1,504 @@
+{
+ "description": "Extraction gold set: people (and their own email where the page lists one) on cached Bradley staff pages. Names come from the page's name headings, reviewed by hand (non-people headings such as 'Past Presidents' and historical visiting speakers removed); emails are page addresses whose local part matches the person's name, spot-checked against the page text.",
+ "pages": [
+  {
+   "url": "https://www.bradley.edu/about/admin-offices/general-counsel/human-resources/staff",
+   "people": [
+    {
+     "name": "Crystal Elliott",
+     "email": "celliott@bradley.edu"
+    },
+    {
+     "name": "Sarah Bollman",
+     "email": "sbollman@bradley.edu"
+    },
+    {
+     "name": "Leah DeHass",
+     "email": "ldehass@bradley.edu"
+    },
+    {
+     "name": "Dayna Fico",
+     "email": "dfico@bradley.edu"
+    },
+    {
+     "name": "Mary Scheffert",
+     "email": "mscheffert@bradley.edu"
+    },
+    {
+     "name": "Karen Sorrel",
+     "email": "ksorrel@bradley.edu"
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/about/admin-offices/information-technology/staff",
+   "people": [
+    {
+     "name": "Shannon Bates",
+     "email": "skbates@bradley.edu"
+    },
+    {
+     "name": "Austin Bennett",
+     "email": null
+    },
+    {
+     "name": "Mike Fetcho",
+     "email": "mfetcho@bradley.edu"
+    },
+    {
+     "name": "Kimberly Hensley",
+     "email": "kah@bradley.edu"
+    },
+    {
+     "name": "Kim Lake",
+     "email": "kalake@bradley.edu"
+    },
+    {
+     "name": "Clayton McNeil",
+     "email": "cmcneil@bradley.edu"
+    },
+    {
+     "name": "Nick Turner",
+     "email": "nturner2@bradley.edu"
+    },
+    {
+     "name": "Bridget Whitacre",
+     "email": "bwhitacre@bradley.edu"
+    },
+    {
+     "name": "Barbra Kerns",
+     "email": "brk@bradley.edu"
+    },
+    {
+     "name": "Dollie Bolson",
+     "email": "dollie@bradley.edu"
+    },
+    {
+     "name": "Emily Huschen",
+     "email": "ehuschen@bradley.edu"
+    },
+    {
+     "name": "Phyllis Redshaw",
+     "email": "par@bradley.edu"
+    },
+    {
+     "name": "Jason Brandt",
+     "email": "jbrandt@bradley.edu"
+    },
+    {
+     "name": "Paul Carpenter",
+     "email": "paul@bradley.edu"
+    },
+    {
+     "name": "Nick Hagist",
+     "email": "nhagist@bradley.edu"
+    },
+    {
+     "name": "Mike McCauley",
+     "email": "mikemc@fsmail.bradley.edu"
+    },
+    {
+     "name": "Robert Parker",
+     "email": "runup71@bradley.edu"
+    },
+    {
+     "name": "Brandon Wilkins",
+     "email": "bwilkins@bradley.edu"
+    },
+    {
+     "name": "Anthony Jurewicz",
+     "email": "aljurewicz@fsmail.bradley.edu"
+    },
+    {
+     "name": "Sandra Bury",
+     "email": "sandy@bradley.edu"
+    },
+    {
+     "name": "Kim Barnhart",
+     "email": "cpyqueen@bradley.edu"
+    },
+    {
+     "name": "Kenneth Burton",
+     "email": "kburton@bradley.edu"
+    },
+    {
+     "name": "Harmon Channels",
+     "email": "hchannels@fsmail.bradley.edu"
+    },
+    {
+     "name": "Bryan Gibson",
+     "email": "bjgibson2@bradley.edu"
+    },
+    {
+     "name": "Wade Helm",
+     "email": "wph@bradley.edu"
+    },
+    {
+     "name": "Kirstin Hillenburg Lake",
+     "email": "khillenburg@bradley.edu"
+    },
+    {
+     "name": "Manh Janny Lam",
+     "email": "mlam@bradley.edu"
+    },
+    {
+     "name": "Taylor Long",
+     "email": "tlong2@bradley.edu"
+    },
+    {
+     "name": "Austen Meeks",
+     "email": "ameeks@bradley.edu"
+    },
+    {
+     "name": "Robert Prahl",
+     "email": "rprahl@bradley.edu"
+    },
+    {
+     "name": "Kaitlin Seaman",
+     "email": "kseaman@bradley.edu"
+    },
+    {
+     "name": "Ryan Shaw",
+     "email": "rshaw@bradley.edu"
+    },
+    {
+     "name": "Chris Taluc",
+     "email": "ctaluc@bradley.edu"
+    },
+    {
+     "name": "Kevin Wahl",
+     "email": "kwahl@bradley.edu"
+    },
+    {
+     "name": "Chrystopher Wilson",
+     "email": "cmwilson@bradley.edu"
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/about/leadership/",
+   "people": [
+    {
+     "name": "James E. Shadid",
+     "email": null
+    },
+    {
+     "name": "Jonathan E. Michael",
+     "email": null
+    },
+    {
+     "name": "Matthew Vonachen",
+     "email": null
+    },
+    {
+     "name": "Dr. Michael R. Lane",
+     "email": null
+    },
+    {
+     "name": "Jenny Wilcoski",
+     "email": null
+    },
+    {
+     "name": "Dr. Dan Moon",
+     "email": null
+    },
+    {
+     "name": "David DeFreitas",
+     "email": null
+    },
+    {
+     "name": "Jane Walsh",
+     "email": null
+    },
+    {
+     "name": "Dr. Angie Cooksy",
+     "email": null
+    },
+    {
+     "name": "Dr. Chris Reynolds",
+     "email": null
+    },
+    {
+     "name": "Nathan Thomas",
+     "email": null
+    },
+    {
+     "name": "Garrett Williams",
+     "email": null
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/academics/academic-centers/center-for-cybersecurity/our-team/",
+   "people": [
+    {
+     "name": "Jacob Young",
+     "email": null
+    },
+    {
+     "name": "David Scuffham",
+     "email": null
+    },
+    {
+     "name": "Angelica Perdue",
+     "email": null
+    },
+    {
+     "name": "Scott Williams",
+     "email": null
+    },
+    {
+     "name": "Kenneth Adams",
+     "email": null
+    },
+    {
+     "name": "Steve Bergstrom",
+     "email": null
+    },
+    {
+     "name": "Elliott Brink",
+     "email": null
+    },
+    {
+     "name": "Keith Brooks",
+     "email": null
+    },
+    {
+     "name": "Stacy Brooks",
+     "email": null
+    },
+    {
+     "name": "Avery Bushnell",
+     "email": null
+    },
+    {
+     "name": "Bill Cleave",
+     "email": null
+    },
+    {
+     "name": "Eric English",
+     "email": null
+    },
+    {
+     "name": "Brian Ford",
+     "email": null
+    },
+    {
+     "name": "Lynsi Frederick",
+     "email": null
+    },
+    {
+     "name": "Jay Grusin",
+     "email": null
+    },
+    {
+     "name": "Sarah Handler",
+     "email": null
+    },
+    {
+     "name": "Darin Hurd",
+     "email": null
+    },
+    {
+     "name": "Steven Kellerhals",
+     "email": null
+    },
+    {
+     "name": "Cody Kretsinger",
+     "email": null
+    },
+    {
+     "name": "Dan Krueger",
+     "email": null
+    },
+    {
+     "name": "Meghan Lennon-Klein",
+     "email": null
+    },
+    {
+     "name": "Brian Olson",
+     "email": null
+    },
+    {
+     "name": "Deviant Ollam",
+     "email": null
+    },
+    {
+     "name": "Jonathan Osmolski",
+     "email": null
+    },
+    {
+     "name": "Ben Padgitt",
+     "email": null
+    },
+    {
+     "name": "Chris Pfoutz",
+     "email": null
+    },
+    {
+     "name": "Cory Robinson",
+     "email": null
+    },
+    {
+     "name": "Reed Sanders",
+     "email": null
+    },
+    {
+     "name": "Kerstyn Schnedler",
+     "email": null
+    },
+    {
+     "name": "Nick Schroeder",
+     "email": null
+    },
+    {
+     "name": "Daniel Shore",
+     "email": null
+    },
+    {
+     "name": "Aaron Wakefield",
+     "email": null
+    },
+    {
+     "name": "Grant Yost",
+     "email": null
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/academics/academic-institutes/leadership/",
+   "people": [
+    {
+     "name": "Brad McMillan",
+     "email": "bmcmillan@bradley.edu"
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/academics/departments/education/faculty/",
+   "people": [
+    {
+     "name": "Quentin Wherfel",
+     "email": "qwherfel@bradley.edu"
+    },
+    {
+     "name": "Jeff Bakken",
+     "email": "jbakken@bradley.edu"
+    },
+    {
+     "name": "Jana Hunzicker",
+     "email": "jhunzicker@bradley.edu"
+    },
+    {
+     "name": "Karl Jung",
+     "email": "kjung@bradley.edu"
+    },
+    {
+     "name": "Twila Lukowiak",
+     "email": "tlukowiak@bradley.edu"
+    },
+    {
+     "name": "Se Jeong Yang",
+     "email": "syang2@bradley.edu"
+    },
+    {
+     "name": "Cecilia Iacoponi",
+     "email": "ciacoponi@bradley.edu"
+    },
+    {
+     "name": "Joanna Lee",
+     "email": "jolee@bradley.edu"
+    },
+    {
+     "name": "Tegan Nusser",
+     "email": "tnusser@bradley.edu"
+    },
+    {
+     "name": "Colleen Slane",
+     "email": "colleen@fsmail.bradley.edu"
+    },
+    {
+     "name": "Bill Waychunas",
+     "email": "wwaychunas@bradley.edu"
+    },
+    {
+     "name": "Juan Ríos Vega",
+     "email": "jriosvega@bradley.edu"
+    }
+   ]
+  },
+  {
+   "url": "https://www.bradley.edu/alumni/team/",
+   "people": [
+    {
+     "name": "Jane Walsh",
+     "email": null
+    },
+    {
+     "name": "Charlie Roy",
+     "email": null
+    },
+    {
+     "name": "Michelle Martin-Gregory",
+     "email": null
+    },
+    {
+     "name": "Erin Genovese",
+     "email": null
+    },
+    {
+     "name": "David Hamilton",
+     "email": null
+    },
+    {
+     "name": "Alison Morrissey",
+     "email": null
+    },
+    {
+     "name": "Amy Spirrison",
+     "email": null
+    },
+    {
+     "name": "Natalie Thomas",
+     "email": null
+    },
+    {
+     "name": "Andrea Wicker",
+     "email": null
+    },
+    {
+     "name": "Jen Winne",
+     "email": null
+    },
+    {
+     "name": "Joe Zwick",
+     "email": null
+    },
+    {
+     "name": "Ashlyn Kahl-Rundle",
+     "email": null
+    },
+    {
+     "name": "Katie McManis",
+     "email": null
+    },
+    {
+     "name": "Shelly Smith",
+     "email": null
+    },
+    {
+     "name": "Tiffany Donovan",
+     "email": null
+    },
+    {
+     "name": "Matt Blackford",
+     "email": null
+    },
+    {
+     "name": "Matthew Friend",
+     "email": null
+    }
+   ]
+  }
+ ]
+}

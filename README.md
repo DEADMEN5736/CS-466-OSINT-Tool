@@ -74,6 +74,15 @@ Q&A agent (create_agent + tools + memory)
 
      The two remaining misses ("Who is the CIO / the president?") are named-person lookups, which the agent answers with `find_people` instead. A suspected problem, table-of-contents chunks crowding results, turned out to take only 2% of top-4 slots, so it was left alone.
      A **cross-encoder reranker** is built in (`OSINT_RERANK_MODEL`) but off by default: it matched hybrid recall and moved MRR by only 0.01 (one answer up from rank 4 to 1, another down from 1 to 3), which does not justify a 90 MB model and extra latency per question.
+   - **Extraction accuracy, measured too.** `python src/eval_extraction.py --models ...` scores each model on `eval/bradley_extraction.json`: 7 Bradley staff pages with 116 hand-checked people and 53 emails (non-people headings removed, obfuscated emails labeled by hand). Only cached pages are used, so nothing is sent to the target, and each model gets the exact production prompt. Scores are given for the raw LLM output and after the tool's deterministic checks:
+
+     | Model | name precision | name recall | F1 | email accuracy | wrong emails (raw → checked) |
+     |---|---|---|---|---|---|
+     | gpt-oss-120b (primary) | 0.95 | 0.70 | 0.81 | 0.96 | 2 → 2 |
+     | gpt-oss-20b (fallback) | 0.97 | 0.89 | 0.93 | 0.96 | 2 → 1 |
+     | gpt-oss-safeguard-20b (reserve) | 0.94 | 0.25 | 0.39 | 0.23 | 0 → 0 |
+
+     Findings: what the models do extract is precise (precision 0.94-0.97, emails 96% right), but the primary model drops people on long pages, so recall, not hallucination, is the weak spot. That is why production adds a **recall check** (compare with the page's own name headings and re-ask once), which this single-pass eval does not include. The smaller 20b model scored higher here, so swapping primary and fallback is a reasonable option on a tight quota. The reserve model rejected 5 of 7 pages with HTTP 413 (its per-request token limit is lower), so it is only a stop-gap. The attribution check removed one wrong email the 20b model had assigned to a neighbour.
 4. **Short-term memory.** The Q&A agent uses a LangGraph `InMemorySaver` checkpointer, so follow-ups like *"what is their email?"* resolve against earlier turns.
 5. **Middleware and guardrails.**
    - Q&A agent middleware: `ModelFallbackMiddleware` (gpt-oss-120b → 20b → reserve model), `SummarizationMiddleware` (compresses old turns to stay under Groq's per-request token cap), and `ToolCallLimitMiddleware` (stops search loops; the agent must answer or say it doesn't know).
@@ -235,6 +244,7 @@ src/
   main.py             CLI (run recon)
   ask.py              CLI (Q&A over a saved index)
   eval_rag.py         Retrieval evaluation (recall@k, MRR) against eval/*.json question sets
+  eval_extraction.py  Extraction accuracy per model (precision/recall/email accuracy) against a hand-checked gold set
   osint/
     graph.py          LangGraph workflow (nodes, routing, state)
     models.py         Pydantic structured-output models

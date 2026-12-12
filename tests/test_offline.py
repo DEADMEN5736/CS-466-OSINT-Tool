@@ -1070,3 +1070,23 @@ def test_superseded_document_versions_are_a_finding():
     assert len(found) == 1 and found[0]["title"] == "2 versions of 'Faculty Handbook' are public"
     assert found[0]["severity"] == "medium"                     # the old copy is itself sensitive
     assert found[0]["evidence"].startswith("2005: ")            # oldest first
+
+
+def test_verify_contact_needs_the_exact_email_and_a_real_phone_run():
+    page = ("Ann Jones, Registrar, ajdoe@x.edu. Mail: 1501 W Bradley Ave, Peoria, IL 61625 309-677-3000. "
+            "Help desk: helpdesk [at] x [dot] edu, +1 (309) 677‑2587 ext. 12")
+    assert analysis.verify_contact("jdoe@x.edu", None, page) == (None, None)              # only 'ajdoe@' is on the page
+    assert analysis.verify_contact("ajdoe@x.edu", None, page)[0] == "ajdoe@x.edu"
+    assert analysis.verify_contact("helpdesk@x.edu", None, page)[0] == "helpdesk@x.edu"   # obfuscated spelling
+    assert analysis.verify_contact(None, "(625) 309-6773", page)[1] is None                # ZIP + next number glued
+    assert analysis.verify_contact(None, "(309) 677-3000", page)[1] == "(309) 677-3000"
+    assert analysis.verify_contact(None, "(309) 677-2587 ext. 12", page)[1] == "(309) 677-2587 ext. 12"
+    assert analysis.verify_contact(None, "(309) 677-3000, (309) 555-0000", page)[1] == "(309) 677-3000"
+
+
+def test_models_read_obfuscated_emails():
+    from osint.models import Employee, RoleContact
+
+    assert Employee(name="Jo Doe", email="JDoe [at] X.edu").email == "jdoe@x.edu"
+    assert RoleContact(label="IT", email="help(at)x(dot)edu").email == "help@x.edu"
+    assert Employee(name="Jo Doe", email="not an email").email is None

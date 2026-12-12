@@ -25,17 +25,43 @@ def emails_in(text: str) -> set[str]:
     return {e.lower().rstrip(".") for e in EMAIL_FIND_RE.findall(text)}
 
 
+_OBFUSCATED_AT = re.compile(r"\s*[\[({<]\s*at\s*[\])}>]\s*", re.I)
+_OBFUSCATED_DOT = re.compile(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", re.I)
+
+
+def deobfuscate(text: str) -> str:
+    """'jdoe [at] x [dot] edu' / 'jdoe(at)x.edu' -> 'jdoe@x.edu': the usual anti-scraping spellings."""
+    return _OBFUSCATED_DOT.sub(".", _OBFUSCATED_AT.sub("@", text or ""))
+
+
+_EXTENSION = re.compile(r"(?:ext\.?|x|extension)\s*\d", re.I)
+
+
+def number_on_page(number: str, text: str) -> bool:
+    """True when the phone number's digits appear in `text` as one number.
+
+    Compared on the last 10 digits (so "+1 (309) 677-2587" matches "tel:3096772587"), with only
+    separators between the digits and no other digit right before or after them (a lone leading country
+    code '1' is fine). Extensions are not compared."""
+    d = digits(_EXTENSION.split(number, 1)[0])[-10:]
+    if len(d) < 7:
+        return False
+    return bool(re.search(r"(?:(?<!\d)|(?<=(?<!\d)1))" + r"\W{0,3}".join(d) + r"(?!\d)", text or ""))
+
+
 def verify_contact(email: str | None, phone: str | None, page_text: str) -> tuple[str | None, str | None]:
-    """Return (email, phone) with anything not present in page_text removed."""
-    lowered = page_text.lower()
-    if email and email.lower() not in lowered:
+    """Return (email, phone) with anything not present in page_text removed.
+
+    An email must be one of the page's addresses exactly (a substring test let an invented 'jdoe@' pass
+    because the page listed 'ajdoe@'); obfuscated spellings like 'jdoe [at] x.edu' count. Each phone
+    number must appear on the page as a number of its own: matching against all of the page's digits
+    glued together let a made-up number "appear" across a ZIP code and the next phone number. Several
+    numbers in one value are checked one by one."""
+    if email and email.lower() not in emails_in(deobfuscate(page_text)):
         email = None
     if phone:
-        d = digits(phone)
-        page_digits = digits(page_text)
-        # compare on the last 10 digits so "+1 (309) 677-2587" matches "tel:3096772587"
-        if len(d) < 7 or d[-10:] not in page_digits:
-            phone = None
+        kept = [n.strip() for n in _PHONE_SPLIT.split(phone) if n.strip() and number_on_page(n, page_text)]
+        phone = ", ".join(kept) or None
     return email, phone
 
 

@@ -65,7 +65,9 @@ class Employee(BaseModel):
     def valid_email(cls, v: str | None) -> str | None:
         if v is None:
             return None
-        v = v.strip().removeprefix("mailto:").lower()
+        from .analysis import deobfuscate
+
+        v = deobfuscate(v.strip().removeprefix("mailto:")).lower()  # 'jdoe [at] x.edu' as written on the page
         return v if EMAIL_RE.match(v) else None
 
     @field_validator("phone")
@@ -101,7 +103,9 @@ class RoleContact(BaseModel):
     def valid_email(cls, v: str | None) -> str | None:
         if v is None:
             return None
-        v = v.strip().removeprefix("mailto:").lower()
+        from .analysis import deobfuscate
+
+        v = deobfuscate(v.strip().removeprefix("mailto:")).lower()  # 'jdoe [at] x.edu' as written on the page
         return v if EMAIL_RE.match(v) else None
 
 

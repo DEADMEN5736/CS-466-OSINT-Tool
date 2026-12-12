@@ -27,6 +27,7 @@ from bs4 import BeautifulSoup
 
 from ..config import SETTINGS
 from ..audit import AUDIT
+from .. import cancel
 from ..office import office_kind
 from .render import RenderError, needs_render, render, render_status
 
@@ -243,7 +244,10 @@ class ScopedFetcher:
         while True:
             self._throttle()
             try:
-                r = self.session.get(url, **kwargs)
+                r = cancel.run(self.session.get, url, **kwargs)  # given up on at once if the run is stopped
+            except cancel.RunCancelled:
+                AUDIT.record("target", url, "abandoned", "run stopped while the request was in flight")
+                raise
             except (requests.Timeout, requests.ConnectionError) as e:
                 if attempt >= retries or isinstance(e, requests.ConnectTimeout):
                     raise
@@ -259,7 +263,7 @@ class ScopedFetcher:
                 except Exception:
                     pass
             attempt += 1
-            time.sleep(wait)
+            cancel.sleep(wait)  # back-off; ends early if the run is stopped
 
     # -- redirects --
     def _hop_problem(self, url: str) -> tuple[str, str] | None:
@@ -306,10 +310,11 @@ class ScopedFetcher:
 
     # -- politeness --
     def _throttle(self) -> None:
+        cancel.check()  # every request to the target passes here: a stopped run sends no more
         with self._lock:
             wait = self._last_request + SETTINGS.request_delay - time.monotonic()
             if wait > 0:
-                time.sleep(wait)
+                cancel.sleep(wait)
             self._last_request = time.monotonic()
             self.requests_made += 1
 

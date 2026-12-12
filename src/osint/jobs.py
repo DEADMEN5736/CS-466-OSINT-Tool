@@ -19,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import cancel
+
 
 class Busy(RuntimeError):
     """Another run is still in progress in this process."""
@@ -40,6 +42,11 @@ class Job:
 
     def elapsed(self) -> float:
         return (self.finished or time.time()) - self.started
+
+    @property
+    def stopping(self) -> bool:
+        """Stop requested, run not finished yet."""
+        return not self.done and cancel.requested()
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the run is finished (for tests and scripts). True when it is."""
@@ -63,6 +70,14 @@ def running() -> Job | None:
     return job if job and not job.done else None
 
 
+def stop() -> bool:
+    """Ask the running job to stop (osint/cancel.py). False when nothing is running."""
+    if not running():
+        return False
+    cancel.request()
+    return True
+
+
 def start(state: dict, runner: Callable[..., dict], *args, **kwargs) -> Job:
     """Run `runner(state, *args, on_update=..., **kwargs)` in a worker thread. Raises Busy.
 
@@ -75,6 +90,7 @@ def start(state: dict, runner: Callable[..., dict], *args, **kwargs) -> Job:
                        "the audit log and usage counters cover one run at a time.")
         job = Job(id=uuid.uuid4().hex[:8], state=state)
         _current = job
+        cancel.reset()
 
     def on_update(node: str, delta: dict) -> None:
         job.events.append((node, list(delta.get("log") or [])))

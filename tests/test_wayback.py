@@ -71,7 +71,7 @@ class Resp503:
 
 
 def test_archive_503_is_retried_then_cached(monkeypatch):
-    monkeypatch.setattr(wayback.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wayback.cancel, "sleep", lambda s: None)
     calls = []
 
     def get(*a, **k):
@@ -86,7 +86,7 @@ def test_archive_503_is_retried_then_cached(monkeypatch):
 
 
 def test_archive_outage_falls_back_to_stale_listing(monkeypatch):
-    monkeypatch.setattr(wayback.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wayback.cancel, "sleep", lambda s: None)
     monkeypatch.setattr(wayback.requests, "get", lambda *a, **k: FakeResp())
     wayback.archived_urls("x.edu")
     monkeypatch.setattr(wayback, "FRESH_HOURS", 0)  # too old to reuse, young enough to fall back on

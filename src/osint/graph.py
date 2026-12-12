@@ -93,6 +93,7 @@ from . import heuristic
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
 from .tools import identities, wayback
+from . import cancel
 from .tools import search as search_mod
 from .tools.search import SearchError, SearchUnavailable, web_search
 
@@ -1272,7 +1273,8 @@ def run_streaming(state: ReconState, config: dict | None = None, on_update=None)
     from the per-node deltas is wrong: enrichment, identity, photo, inferred-email and org-chart updates are
     partial rows that the `employees` reducer merges by name, so adding them up shows each person several
     times. An unexpected exception is recorded in the returned state instead of escaping (the UI's and the
-    CLI's last-resort safety net), keeping everything collected up to that point."""
+    CLI's last-resort safety net), keeping everything collected up to that point. A run stopped from the UI
+    (osint/cancel.py) ends the same way, with status "cancelled" and no report."""
     final: dict = dict(state)
     try:
         for mode, chunk in get_graph().stream(state, config, stream_mode=["updates", "values"]):
@@ -1281,6 +1283,10 @@ def run_streaming(state: ReconState, config: dict | None = None, on_update=None)
             elif on_update:
                 for node, delta in chunk.items():
                     on_update(node, delta or {})
+    except cancel.RunCancelled:
+        final["status"] = "cancelled"
+        final["log"] = list(final.get("log") or []) + [
+            f"{cancel.MESSAGE} Nothing more was requested from the target or the LLM; no report was written."]
     except Exception as e:
         final["errors"] = list(final.get("errors") or []) + [f"Unexpected error: {type(e).__name__}: {e}"]
         final["status"] = "failed"

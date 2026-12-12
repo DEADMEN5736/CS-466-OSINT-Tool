@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 import requests
 
 from ..audit import AUDIT
+from .. import cancel
 from ..config import SETTINGS
 
 CDX = "https://web.archive.org/cdx/search/cdx"
@@ -75,9 +76,10 @@ def _fetch_rows(domain: str, limit: int, timeout: float) -> list:
     last: Exception | None = None
     for attempt in range(2):
         if attempt:
-            time.sleep(RETRY_WAIT)
+            cancel.sleep(RETRY_WAIT)
         try:
-            r = requests.get(CDX, params=params, headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
+            r = cancel.run(requests.get, CDX, params=params, headers={"User-Agent": SETTINGS.user_agent},
+                           timeout=timeout)
             AUDIT.record("third-party", f"archived URLs for *.{domain}", f"HTTP {r.status_code}",
                          service="Internet Archive (Wayback CDX)")
             r.raise_for_status()

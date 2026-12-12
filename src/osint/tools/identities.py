@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 from ..audit import AUDIT
+from .. import cancel
 from ..config import SETTINGS
 
 ORCID_SEARCH = "https://pub.orcid.org/v3.0/expanded-search/"
@@ -66,7 +67,7 @@ def orcid_affiliated(org_name: str, session: requests.Session | None = None) -> 
     while start < ORCID_MAX:
         q = f'affiliation-org-name:"{org_name.replace(chr(34), "")}"'
         try:
-            r = s.get(ORCID_SEARCH, params={"q": q, "rows": 1000, "start": start},
+            r = cancel.run(s.get, ORCID_SEARCH, params={"q": q, "rows": 1000, "start": start},
                       headers={"Accept": "application/json", "User-Agent": SETTINGS.user_agent}, timeout=TIMEOUT)
         except requests.RequestException as e:
             AUDIT.record("third-party", ORCID_SEARCH, "error", type(e).__name__, "pub.orcid.org")
@@ -161,6 +162,7 @@ def lookup(employees: list[dict], org_name: str, scope: str) -> tuple[list[dict]
     log, errors = [], []
 
     if ORCID_ON and org_name and staff:
+        cancel.check()
         try:
             records = orcid_affiliated(org_name)
             found = match_orcid(staff, records, org_name)
@@ -176,7 +178,11 @@ def lookup(employees: list[dict], org_name: str, scope: str) -> tuple[list[dict]
                 any(e["email"].lower().endswith("@" + d) or e["email"].lower().endswith("." + d) for d in domains)]
         todo = todo[:GRAVATAR_LIMIT]
         with requests.Session() as s, ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(lambda e: (e, gravatar(e["email"], s)), todo))
+            def one(e: dict) -> tuple[dict, dict]:
+                cancel.check()
+                return e, gravatar(e["email"], s)
+
+            results = list(pool.map(one, todo))
         photos = accounts = 0
         for emp, g in results:
             upd = updates.setdefault(emp["name"], {"name": emp["name"], "social_links": []})

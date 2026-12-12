@@ -11,6 +11,7 @@ import re
 
 import requests
 
+from .. import cancel
 from ..audit import AUDIT
 from ..config import SETTINGS
 
@@ -60,7 +61,7 @@ def fetch_certspotter_names(domain: str, timeout: float = 30) -> set[str]:
     names: set[str] = set()
     for page in range(max(1, CERTSPOTTER_PAGES)):
         try:
-            r = requests.get(CERTSPOTTER, params=params, headers=headers, timeout=timeout)
+            r = cancel.run(requests.get, CERTSPOTTER, params=params, headers=headers, timeout=timeout)
         except requests.RequestException as e:
             if names:
                 break  # keep what the earlier pages gave
@@ -101,8 +102,8 @@ def fetch_ct_names(domain: str, timeout: float = 45) -> set[str]:
 def fetch_crtsh_names(domain: str, timeout: float = 45) -> set[str]:
     """All DNS names on certificates for *.domain from crt.sh. Raises SubdomainError on failure."""
     try:
-        r = requests.get(CRTSH, params={"q": f"%.{domain}", "output": "json"},
-                         headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
+        r = cancel.run(requests.get, CRTSH, params={"q": f"%.{domain}", "output": "json"},  # often slow
+                       headers={"User-Agent": SETTINGS.user_agent}, timeout=timeout)
         AUDIT.record("third-party", f"certificates for %.{domain}", f"HTTP {r.status_code}",
                      service="crt.sh (Certificate Transparency)")
         r.raise_for_status()

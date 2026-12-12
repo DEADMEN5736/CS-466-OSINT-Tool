@@ -11,6 +11,7 @@ import re
 
 import requests
 
+from .. import cancel
 from ..audit import AUDIT
 from ..config import SETTINGS
 
@@ -59,9 +60,9 @@ def doh_query(name: str, rtype: str) -> list[str]:
     last = None
     for url in RESOLVERS:
         try:
-            r = requests.get(url, params={"name": name, "type": rtype},
-                             headers={"accept": "application/dns-json", "User-Agent": SETTINGS.user_agent},
-                             timeout=10)
+            r = cancel.run(requests.get, url, params={"name": name, "type": rtype},
+                           headers={"accept": "application/dns-json", "User-Agent": SETTINGS.user_agent},
+                           timeout=10)
             AUDIT.record("third-party", f"{name} {rtype}", f"HTTP {r.status_code}", service=f"DNS ({url})")
             r.raise_for_status()
             data = r.json()

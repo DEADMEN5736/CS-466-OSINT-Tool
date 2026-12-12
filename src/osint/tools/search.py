@@ -8,6 +8,7 @@ import threading
 from langchain_tavily import TavilySearch
 
 from ..audit import AUDIT
+from .. import cancel
 from ..config import ConfigError, require_keys
 
 
@@ -53,6 +54,7 @@ def _fail(query: str, scope: str, message: str) -> SearchError:
 
 def web_search(query: str, max_results: int = 5, include_domains: list[str] | None = None) -> list[dict]:
     """Return a list of {title, url, content} dicts. Raises SearchError on API failure."""
+    cancel.check()
     try:
         require_keys(need_llm=False)  # search needs only the Tavily key (no-LLM runs have no Groq key)
     except ConfigError as e:  # a SearchError is logged by the caller; a ConfigError would stop the run
@@ -64,7 +66,7 @@ def web_search(query: str, max_results: int = 5, include_domains: list[str] | No
     tool = TavilySearch(max_results=max_results, include_domains=include_domains or None)
     scope = f" (only {', '.join(include_domains)})" if include_domains else ""
     try:
-        res = tool.invoke({"query": query})
+        res = cancel.run(tool.invoke, {"query": query})
     except Exception as e:  # network errors, quota, invalid key...
         raise _fail(query, scope, f"{type(e).__name__}: {e}") from e
     if isinstance(res, str):  # the tool returns an error string instead of raising in some cases

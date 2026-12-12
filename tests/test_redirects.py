@@ -34,7 +34,7 @@ def _response(url, status=200, location=None, body=b"<html><main>Jane Doe, Regis
 def site(tmp_path, monkeypatch):
     """A fetcher whose session answers from `routes` (url -> (status, location)) and logs every request."""
     monkeypatch.setattr(crawler.SETTINGS.__class__, "request_delay", 0.0, raising=False)
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     AUDIT.reset()
     f = crawler.ScopedFetcher("x.edu")
     f.cache = crawler.ResponseCache(tmp_path, 24)

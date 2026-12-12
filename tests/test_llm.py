@@ -141,7 +141,7 @@ def test_daily_quota_mark_expires_when_groq_says_so(monkeypatch):
     calls = []
     now = [1_000_000.0]
     monkeypatch.setattr(llm.time, "time", lambda: now[0])
-    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm.cancel, "sleep", lambda s: None)
     daily = _fake_groq_error(groq.RateLimitError, 429, "Rate limit reached on tokens per day (TPD): Limit "
                                                         "200000, Used 199999. Please try again in 1h2m0s.")
     errors = {(llm.SETTINGS.primary_model, "function_calling"): daily}

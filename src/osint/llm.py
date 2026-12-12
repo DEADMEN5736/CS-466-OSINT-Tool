@@ -24,6 +24,7 @@ from langchain_core.runnables import Runnable
 from langchain_groq import ChatGroq
 from pydantic import BaseModel
 
+from . import cancel
 from .config import SETTINGS, require_keys
 
 T = TypeVar("T", bound=BaseModel)
@@ -203,7 +204,7 @@ class TokenBudget:
                     self.events.append((now, tokens))
                     return waited
                 sleep_for = 60 - (now - self.events[0][0]) + 0.05
-            time.sleep(sleep_for)
+            cancel.sleep(sleep_for)
             waited += sleep_for
 
 
@@ -421,6 +422,8 @@ def invoke_on_model(schema: type[T], prompt: str, model: str, retries_on_429: in
     """One specific model, no fallback (for model comparisons). Rate-limit aware and cached."""
     import groq
 
+    cancel.check()
+
     cached = _cache_get(schema, f"{model}|{prompt}")
     if cached is not None:
         USAGE.add(cached=1)
@@ -435,12 +438,12 @@ def invoke_on_model(schema: type[T], prompt: str, model: str, retries_on_429: in
         t0 = time.monotonic()
         USAGE.add_wait(t0, _budget(model).acquire(est))
         try:
-            out = runnable.invoke(prompt)
+            out = cancel.run(runnable.invoke, prompt)
         except groq.RateLimitError as e:
             last = e
             if is_daily_limit(str(e)):
                 break
-            time.sleep(min(retry_after_seconds(str(e)), 65))
+            cancel.sleep(min(retry_after_seconds(str(e)), 65))
             continue
         usage = getattr(out.get("raw"), "usage_metadata", None) or {}
         _budget(model).record((usage.get("total_tokens") or est) - est)
@@ -462,6 +465,8 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
       * 413 request too large  -> move on
     """
     import groq
+
+    cancel.check()  # a stopped run makes no more LLM calls (waits below end early too)
 
     cached = _cache_get(schema, prompt)
     if cached is not None:
@@ -492,7 +497,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
             t0 = time.monotonic()
             USAGE.add_wait(t0, _budget(model).acquire(est))
             try:
-                out = runnable.invoke(prompt)
+                out = cancel.run(runnable.invoke, prompt)
             except groq.RateLimitError as e:
                 last_err = e
                 if is_daily_limit(str(e)):
@@ -504,7 +509,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
                 USAGE.add(rate_limited=1)
                 USAGE.note_limit(model, "per-minute")
                 USAGE.add_wait(time.monotonic(), wait)
-                time.sleep(wait)
+                cancel.sleep(wait)
                 continue
             except groq.APIStatusError as e:  # 400 malformed tool call, 413 too large, 5xx
                 last_err = e
@@ -515,12 +520,12 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
                         USAGE.add(too_large=1)
                     break
                 if e.status_code >= 500:
-                    time.sleep(2)
+                    cancel.sleep(2)
                     continue
                 break
             except (groq.APIConnectionError, groq.APITimeoutError) as e:
                 last_err = e
-                time.sleep(3)
+                cancel.sleep(3)
                 continue
             except Exception as e:
                 last_err = e

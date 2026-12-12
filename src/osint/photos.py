@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import cancel
 from .audit import AUDIT
 from .config import SETTINGS
 
@@ -58,7 +59,8 @@ def _save(url: str, content_type: str, body: bytes) -> Path | None:
 def _download_gravatar(url: str) -> tuple[str, bytes]:
     # No redirects: Gravatar answers a missing avatar with a 302 to the URL in the 'd=' parameter, and a
     # photo URL copied from a target page can name any host there (an internal address, too).
-    r = requests.get(url, headers={"User-Agent": SETTINGS.user_agent}, timeout=15, allow_redirects=False)
+    r = cancel.run(requests.get, url, headers={"User-Agent": SETTINGS.user_agent}, timeout=15,
+                   allow_redirects=False)
     AUDIT.record("third-party", url, f"HTTP {r.status_code}", "photo copy", service="Gravatar")
     r.raise_for_status()
     return r.headers.get("Content-Type", ""), r.content[:MAX_PHOTO_BYTES + 1]
@@ -77,6 +79,7 @@ def download_photos(people: list[dict], fetcher, in_scope, order_key=None, limit
     updates, errors = [], []
     counts = {"saved": 0, "reused": 0, "off_site": 0, "failed": 0}
     for p in todo:
+        cancel.check()
         url = p["photo_url"]
         path = _existing(url)
         if path:

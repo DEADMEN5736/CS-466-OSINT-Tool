@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import requests
 
 from ..audit import AUDIT
+from .. import cancel
 from ..config import SETTINGS
 from ..models import OrgCandidate
 
@@ -50,7 +51,8 @@ def _haversine_m(lat1, lon1, lat2, lon2) -> float:
 
 
 def _nominatim(query: str, limit: int = 5) -> list[dict]:
-    resp = requests.get(
+    resp = cancel.run(
+        requests.get,
         NOMINATIM,
         params={"q": query, "format": "jsonv2", "extratags": 1, "addressdetails": 1, "limit": limit},
         headers=_headers(),
@@ -76,7 +78,8 @@ def _overpass_nearby(lat: float, lon: float, radius_m: int = 150) -> list[OrgCan
     );
     out center tags 40;
     """
-    resp = requests.post(OVERPASS, data={"data": q}, headers=_headers(), timeout=SETTINGS.request_timeout)
+    resp = cancel.run(requests.post, OVERPASS, data={"data": q}, headers=_headers(),
+                      timeout=SETTINGS.request_timeout)
     AUDIT.record("third-party", f"organizations within {radius_m} m of {lat:.5f},{lon:.5f}",
                  f"HTTP {resp.status_code}", service="OpenStreetMap Overpass")
     resp.raise_for_status()
@@ -158,7 +161,7 @@ def _geocode_uncached(address: str, company_name: str | None) -> GeocodeResult:
 
     # If the user named the company, ask Nominatim for "<company>, <address>" too.
     if company_name:
-        time.sleep(1)  # Nominatim usage policy: max 1 req/s
+        cancel.sleep(1)  # Nominatim usage policy: max 1 req/s
         try:
             for r in _nominatim(f"{company_name}, {address}", limit=3):
                 if r.get("name"):

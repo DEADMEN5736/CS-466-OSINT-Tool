@@ -222,7 +222,7 @@ def test_token_budget_waits_when_full(monkeypatch):
         slept.append(s)
         clock["t"] += s
 
-    monkeypatch.setattr(llm.time, "sleep", fake_sleep)
+    monkeypatch.setattr(llm.cancel, "sleep", fake_sleep)
     b = llm.TokenBudget(1000)
     assert b.acquire(600) == 0
     assert b.acquire(300) == 0           # 900 <= 1000, fits
@@ -325,7 +325,7 @@ def test_daily_limit_and_bad_tool_call_skip_without_waiting(monkeypatch):
     monkeypatch.setattr(llm, "_chat", lambda model, retries=2: FakeChat(model))
     monkeypatch.setattr(llm, "_budgets", {})
     monkeypatch.setattr(llm, "_exhausted", {})
-    monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(llm.cancel, "sleep", lambda s: sleeps.append(s))
     assert llm.invoke_structured(TargetCompany, "x").name == "ok"
     assert calls[-1] == (llm.SETTINGS.fallback_model, "json_schema")
     assert sleeps == []                                         # never slept on a daily limit
@@ -393,7 +393,7 @@ def test_response_cache_remembers_timeouts(tmp_path, monkeypatch):
     from osint.tools.crawler import FetchError
     from osint.tools import crawler
 
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     monkeypatch.setattr(crawler, "FETCH_RETRIES", 0)
 
     def timeout(url, requests, io):
@@ -662,7 +662,7 @@ def test_robots_txt_follows_rfc9309(tmp_path, monkeypatch):
     from osint.tools.crawler import FetchError
     from osint.tools import crawler
 
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     monkeypatch.setattr(crawler, "FETCH_RETRIES", 0)
 
     def robots(status=None, exc=None, body=""):
@@ -899,7 +899,7 @@ def test_transient_page_errors_are_retried(tmp_path, monkeypatch):
     from osint.tools import crawler
 
     sleeps = []
-    monkeypatch.setattr(crawler.time, "sleep", sleeps.append)
+    monkeypatch.setattr(crawler.cancel, "sleep", sleeps.append)
     monkeypatch.setattr(crawler, "FETCH_RETRIES", 1)
     seen = []
 
@@ -920,7 +920,7 @@ def test_page_gives_up_after_retries(tmp_path, monkeypatch):
 
     from osint.tools import crawler
 
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     monkeypatch.setattr(crawler, "FETCH_RETRIES", 1)
 
     def dead(url, requests, io):
@@ -937,7 +937,7 @@ def test_robots_timeout_is_retried_before_blocking_the_site(tmp_path, monkeypatc
 
     from osint.tools import crawler
 
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     f, calls = _fake_fetcher(tmp_path, monkeypatch, None)
     del f._robots["https://www.x.edu"]
     tries = []
@@ -993,7 +993,7 @@ def test_unreachable_host_is_not_retried(tmp_path, monkeypatch):
 
     from osint.tools import crawler
 
-    monkeypatch.setattr(crawler.time, "sleep", lambda s: None)
+    monkeypatch.setattr(crawler.cancel, "sleep", lambda s: None)
     f, _ = _fake_fetcher(tmp_path, monkeypatch, None)
     del f._robots["https://www.x.edu"]
     tries, timeouts = [], []

@@ -208,12 +208,21 @@ def run_progress() -> None:
     job: jobs.Job | None = st.session_state.get("job")
     if not job:
         return
-    label = f"Running workflow… {job.elapsed():.0f}s" if not job.done else "Finishing…"
+    if job.done:
+        label = "Finishing…"
+    elif job.stopping:
+        label = f"Stopping… {job.elapsed():.0f}s (letting the current request finish)"
+    else:
+        label = f"Running workflow… {job.elapsed():.0f}s"
     with st.status(label, expanded=True):
         for node, lines in list(job.events):
             st.write(f"**{NODE_LABELS.get(node, node)}**")
             for line in lines:
                 st.write("  " + safe_md(line))
+    if not job.done:
+        # e.g. the wrong organization was matched: stop before more of its site is crawled
+        st.button("■ Stop run", key="stop_run", on_click=jobs.stop, disabled=job.stopping,
+                  help="Stops at the next request to the target or LLM call. Nothing is saved.")
     if job.done:
         finish(job)
         st.rerun()
@@ -242,6 +251,12 @@ with report_tab:
     if not result:
         st.info("Run reconnaissance from the sidebar to see results here. "
                 "You can still use **Ask the documents** with an index from an earlier run.")
+    elif result.get("status") == "cancelled":
+        emps = result.get("employees") or []
+        st.warning("Run stopped. Nothing more was requested from the target or the LLM, and no report was "
+                   f"written ({len(emps)} people and {len(result.get('pages_visited') or [])} pages had been "
+                   "collected). Check the target and run again.")
+        show_run_log(result)
     elif result.get("status") == "failed" or not result.get("report_path"):
         st.error("The run did not complete.")
         for e in error_lines(result.get("errors", [])):

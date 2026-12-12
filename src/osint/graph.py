@@ -1246,6 +1246,28 @@ def get_graph():
     return GRAPH
 
 
+def run_streaming(state: ReconState, config: dict | None = None, on_update=None) -> dict:
+    """Run the graph, calling `on_update(node, delta)` as each node finishes; returns the final state.
+
+    The final state is the graph's own (stream mode "values"), with every reducer applied. Rebuilding it
+    from the per-node deltas is wrong: enrichment, identity, photo, inferred-email and org-chart updates are
+    partial rows that the `employees` reducer merges by name, so adding them up shows each person several
+    times. An unexpected exception is recorded in the returned state instead of escaping (the UI's and the
+    CLI's last-resort safety net), keeping everything collected up to that point."""
+    final: dict = dict(state)
+    try:
+        for mode, chunk in get_graph().stream(state, config, stream_mode=["updates", "values"]):
+            if mode == "values":
+                final = dict(chunk)
+            elif on_update:
+                for node, delta in chunk.items():
+                    on_update(node, delta or {})
+    except Exception as e:
+        final["errors"] = list(final.get("errors") or []) + [f"Unexpected error: {type(e).__name__}: {e}"]
+        final["status"] = "failed"
+    return final
+
+
 def initial_state(address: str | None = None, company_name: str | None = None, authorized: bool = False,
                   max_pages: int | None = None, website: str | None = None,
                   extra_domains: list[str] | str | None = None) -> ReconState:

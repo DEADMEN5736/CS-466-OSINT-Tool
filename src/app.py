@@ -24,7 +24,7 @@ from osint.privacy import redact_state
 from osint.docx_report import write_docx
 from osint.orgchart import to_dot
 from osint.media import classify_social
-from osint.graph import get_graph, initial_state
+from osint.graph import initial_state, run_streaming
 from osint.rag import RagError, ReconQA, list_indexes
 from osint.safe_text import safe_md
 
@@ -32,10 +32,13 @@ NODE_LABELS = {
     "validate_input": "Validating input & guardrails",
     "geocode": "Geocoding address (OpenStreetMap)",
     "resolve_target": "Identifying organization (Tavily + LLM)",
-    "infra_recon": "Checking email security (DNS: MX / SPF / DMARC)",
-    "enrich_profiles": "Enriching from profile pages (no LLM)",
+    "infra_recon": "Checking email security (DNS) and subdomains (Certificate Transparency)",
+    "archive_recon": "Checking the web archive for removed pages (Wayback Machine)",
     "discover": "Discovering pages (sitemaps, links, scoped search)",
     "extract_people": "Extracting people (LLM structured output)",
+    "enrich_profiles": "Enriching from profile pages (no LLM)",
+    "identity_lookup": "Looking up professional identities (ORCID, Gravatar)",
+    "save_photos": "Saving local copies of photos",
     "analyze_documents": "Analyzing handbooks & policies (LLM)",
     "summarize": "Writing executive summary",
     "build_index": "Building RAG index (embeddings → Chroma)",
@@ -167,26 +170,18 @@ def _use_website(url: str) -> None:
 
 
 # ----------------------------------------------------------------------------- run
+def show_progress(node: str, delta: dict) -> None:
+    st.write(f"**{NODE_LABELS.get(node, node)}**")
+    for line in delta.get("log", []):
+        st.write("  " + safe_md(line))
+
+
 if run:
     state = initial_state(address or None, company or None, authorized, max_pages, website or None,
                           extra_domains or None)
-    final: dict = dict(state)
     with st.status("Running workflow…", expanded=True) as status:
-        try:
-            for update in get_graph().stream(state, run_config(address, company), stream_mode="updates"):
-                for node, delta in update.items():
-                    delta = delta or {}
-                    st.write(f"**{NODE_LABELS.get(node, node)}**")
-                    for line in delta.get("log", []):
-                        st.write("  " + safe_md(line))
-                    for k, v in delta.items():
-                        if isinstance(v, list) and isinstance(final.get(k), list):
-                            final[k] = final[k] + v
-                        else:
-                            final[k] = v
-        except Exception as e:  # last-resort safety net so the UI never shows a raw traceback
-            final.setdefault("errors", []).append(f"Unexpected error: {e}")
-            final["status"] = "failed"
+        # the graph's own final state (reducers applied); unexpected errors end up in it, never as a traceback
+        final = run_streaming(state, run_config(address, company), on_update=show_progress)
         ok = final.get("status") != "failed" and final.get("report_path")
         status.update(label="Done" if ok else "Stopped", state="complete" if ok else "error")
     final.pop("corpus", None)  # raw page text is large; it lives in the RAG index now

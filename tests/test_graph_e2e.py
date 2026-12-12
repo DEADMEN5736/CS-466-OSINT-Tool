@@ -216,3 +216,43 @@ def test_unfound_company_still_searched(offline, monkeypatch):
     final = graph.build_graph().invoke(graph.initial_state(company_name="X University", authorized=True, max_pages=4))
     assert final["status"] != "failed", final["errors"]
     assert queries == ["X University official website"]
+
+
+def test_streamed_run_returns_the_graphs_own_final_state(offline, monkeypatch):
+    """The UI and CLI stream node updates for display; the people table must still be the merged one."""
+    monkeypatch.setattr(graph, "GRAPH", None)
+    seen = []
+    state = graph.initial_state("1 Main St, Peoria, IL", "X University", authorized=True, max_pages=4)
+    final = graph.run_streaming(state, on_update=lambda node, delta: seen.append(node))
+    expected = graph.build_graph().invoke(
+        graph.initial_state("1 Main St, Peoria, IL", "X University", authorized=True, max_pages=4))
+    names = [e["name"] for e in final["employees"]]
+    assert len(names) == len(set(names)) == len(expected["employees"])   # partial updates merged, not appended
+    assert sorted(names) == sorted(e["name"] for e in expected["employees"])
+    assert final["report_path"] and final["summary"]["findings"]
+    assert seen[0] == "validate_input" and seen[-1] == "export" and "save_photos" in seen
+
+
+def test_streamed_run_keeps_partial_state_on_unexpected_error(monkeypatch):
+    class Boom:
+        def stream(self, state, config, stream_mode):
+            yield "values", {**state, "target": {"name": "X"}}
+            yield "updates", {"geocode": {"log": ["found"]}}
+            raise RuntimeError("disk full")
+
+    monkeypatch.setattr(graph, "get_graph", lambda: Boom())
+    logs = []
+    final = graph.run_streaming(graph.initial_state("1 Main St", authorized=True),
+                                on_update=lambda n, d: logs.extend(d["log"]))
+    assert final["status"] == "failed" and final["target"] == {"name": "X"} and logs == ["found"]
+    assert any("disk full" in e for e in final["errors"])
+
+
+def test_cli_runs_offline(offline, monkeypatch, capsys):
+    import main
+
+    monkeypatch.setattr(graph, "GRAPH", None)
+    code = main.main(["1 Main St, Peoria, IL", "--company", "X University", "--authorized", "--max-pages", "4"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "[validate_input] Input accepted" in out and "Report:" in out

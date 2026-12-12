@@ -12,7 +12,7 @@ import argparse
 import sys
 
 from osint.config import run_config, tracing_enabled
-from osint.graph import get_graph, initial_state
+from osint.graph import initial_state, run_streaming
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,18 +41,14 @@ def main(argv: list[str] | None = None) -> int:
         llm.NO_LLM = True
     state = initial_state(args.address, args.company, args.authorized, args.max_pages, args.website,
                           args.extra_domains)
-    final: dict = dict(state)
     if tracing_enabled():
         print("[langsmith] tracing enabled - see https://smith.langchain.com", flush=True)
-    for update in get_graph().stream(state, run_config(args.address, args.company), stream_mode="updates"):
-        for node, delta in update.items():
-            for line in (delta or {}).get("log", []):
-                print(f"[{node}] {line}", flush=True)
-            for k, v in (delta or {}).items():
-                if isinstance(v, list) and isinstance(final.get(k), list):
-                    final[k] = final[k] + v
-                else:
-                    final[k] = v
+
+    def show(node: str, delta: dict) -> None:
+        for line in delta.get("log", []):
+            print(f"[{node}] {line}", flush=True)
+
+    final = run_streaming(state, run_config(args.address, args.company), on_update=show)
 
     if final.get("errors"):
         print(f"\n{len(final['errors'])} warning(s)/error(s):")

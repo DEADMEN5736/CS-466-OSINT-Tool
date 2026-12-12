@@ -125,3 +125,43 @@ def test_a_target_request_in_flight_is_abandoned_and_audited(monkeypatch):
         f._get_retrying("https://www.x.edu/slow", 0, timeout=5)
     release.set()
     assert [e["outcome"] for e in AUDIT.entries() if e["url"] == "https://www.x.edu/slow"] == ["abandoned"]
+
+
+def test_ctrl_c_in_the_cli_stops_the_whole_run(offline, monkeypatch, capsys):
+    import signal
+
+    import main
+
+    class InterruptedDuringCrawl(FakeFetcher):
+        def fetch_page(self, url):
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)   # what pressing Ctrl+C does
+            cancel.check()
+            return super().fetch_page(url)
+
+    monkeypatch.setattr(graph, "_fetcher", lambda scope: InterruptedDuringCrawl())
+    monkeypatch.setattr(graph, "GRAPH", None)
+    before = signal.getsignal(signal.SIGINT)
+    code = main.main(["--website", SITE, "--authorized", "--max-pages", "4"])
+    out = capsys.readouterr().out
+    assert code == 130 and "[stop] Stopping the run" in out and "Run stopped: no report was written." in out
+    assert not list(offline.glob("*.xlsx"))
+    assert signal.getsignal(signal.SIGINT) is before and not cancel.requested()   # handler and flag restored
+
+
+def test_second_ctrl_c_quits_at_once(monkeypatch):
+    import signal
+
+    import main
+
+    seen = {}
+
+    def fake_run(state, config=None, on_update=None):
+        handler = signal.getsignal(signal.SIGINT)
+        handler(signal.SIGINT, None)                                   # first: graceful stop requested
+        seen["requested"] = cancel.requested()
+        handler(signal.SIGINT, None)                                   # second: KeyboardInterrupt
+
+    monkeypatch.setattr(main, "run_streaming", fake_run)
+    with pytest.raises(KeyboardInterrupt):
+        main.main(["--website", SITE, "--authorized"])
+    assert seen["requested"] and not cancel.requested()

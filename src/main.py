@@ -9,8 +9,10 @@ Usage (give any one of address, --company or --website; more narrows the match):
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 
+from osint import cancel
 from osint.config import run_config, tracing_enabled
 from osint.graph import initial_state, run_streaming
 
@@ -48,7 +50,28 @@ def main(argv: list[str] | None = None) -> int:
         for line in delta.get("log", []):
             print(f"[{node}] {line}", flush=True)
 
-    final = run_streaming(state, run_config(args.address, args.company), on_update=show)
+    def on_interrupt(signum, frame) -> None:
+        """First Ctrl+C: stop the whole run like the UI's Stop button (every worker thread stops at its next
+        request, LLM call or wait). A plain KeyboardInterrupt only reached the main thread: the graph's
+        other branch kept crawling, and Python waited for it before exiting. Second Ctrl+C: quit at once."""
+        if cancel.requested():
+            raise KeyboardInterrupt
+        print()
+        print("[stop] Stopping the run (no further requests). Press Ctrl+C again to quit at once.", flush=True)
+        cancel.request()
+
+    cancel.reset()
+    previous = signal.signal(signal.SIGINT, on_interrupt)
+    try:
+        final = run_streaming(state, run_config(args.address, args.company), on_update=show)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        stopped = cancel.requested()
+        cancel.reset()
+    if stopped or final.get("status") == "cancelled":
+        print()
+        print("Run stopped: no report was written.")
+        return 130
 
     if final.get("errors"):
         print(f"\n{len(final['errors'])} warning(s)/error(s):")

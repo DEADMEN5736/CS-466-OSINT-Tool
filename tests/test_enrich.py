@@ -135,3 +135,17 @@ def test_file_links_are_not_profile_pages():
     media, _ = associate_media(html, "https://www.x.edu/staff/", ["Jane Doe", "John Roe"])
     assert media["Jane Doe"]["profile_url"] == "https://www.x.edu/people/jane-doe/"
     assert media["John Roe"]["profile_url"] is None
+
+
+def test_profile_phone_skips_a_fax_next_to_the_email():
+    page = "Jane Doe\nProfessor of Biology\nPhone: (309) 677-1111\nFax: (309) 677-2222\nEmail: jdoe@x.edu\nOffice: Olin Hall"
+    assert extract_profile_contacts(page, "Jane Doe", "x.edu") == ("jdoe@x.edu", "(309) 677-1111")
+    only_fax = "Jane Doe, Professor. Fax: (309) 677-2222. jdoe@x.edu"
+    assert extract_profile_contacts(only_fax, "Jane Doe", "x.edu") == ("jdoe@x.edu", None)
+
+
+def test_profile_phone_is_measured_from_the_name_on_pages_with_dashes_and_quotes():
+    page = "Main office (309) 677-9999 " + "—’" * 120 + " Jane Doe, Professor of Biology (309) 677-1234"
+    assert extract_profile_contacts(page, "Jane Doe", "x.edu") == (None, "(309) 677-1234")
+    accented = "Department (309) 677-9999 " + "—" * 240 + " José Muñoz, Lecturer, (309) 677-4321"
+    assert extract_profile_contacts(accented, "José Muñoz", "x.edu") == (None, "(309) 677-4321")

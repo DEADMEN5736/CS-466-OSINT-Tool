@@ -72,3 +72,25 @@ def test_profile_enrichment_ignores_office_mailboxes_for_short_surnames():
     page = "Wei Li, Professor. Library: library@x.edu (309) 677-1000"
     assert extract_profile_contacts(page, "Wei Li", "x.edu")[0] is None
     assert extract_profile_contacts(page + " wli@x.edu", "Wei Li", "x.edu")[0] == "wli@x.edu"
+
+
+@pytest.mark.parametrize("page,number,kept", [
+    ("Jane Doe. Fax: (309) 677-2222", "(309) 677-2222", False),
+    ("Phone/Fax: (309) 677-1111", "(309) 677-1111", True),           # one line for both is a phone too
+    ("309-677-1111 (office), 309-677-2222 (fax)", "309-677-2222", False),
+    ("309-677-1111 (office), 309-677-2222 (fax)", "309-677-1111", True),
+    ("P: 309.677.1111 F: 309.677.2222", "309.677.2222", False),
+    ("P: 309.677.1111 F: 309.677.2222", "309.677.1111", True),
+    ("Fax | 309.677.2222", "309.677.2222", False),                   # <dt>Fax</dt><dd>...</dd>
+    ("309-677-1111 Fax: 309-677-2222", "309-677-1111", True),        # the label belongs to the next number
+    ("Phone: 309-677-1111 | Fax: 309-677-2222", "309-677-1111", True),
+    ("Prof. 309-677-1111", "309-677-1111", True),
+    ("Fax: 309-677-1111. Call 309-677-1111", "309-677-1111", True),  # also listed as a phone
+])
+def test_fax_numbers_are_not_phones(page, number, kept):
+    assert (analysis.verify_contact(None, number, page)[1] is not None) == kept
+
+
+def test_cards_skip_a_fax_listed_before_the_phone():
+    card = "<h3>Jane Doe</h3><p>Professor</p><p>Fax: (309) 677-2222</p><p>Phone: (309) 677-1111</p>"
+    assert heuristic.people_from_cards(card)[0]["phone"] == "(309) 677-1111"

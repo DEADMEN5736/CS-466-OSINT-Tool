@@ -25,7 +25,7 @@ import unicodedata
 
 from bs4 import BeautifulSoup
 
-from .analysis import _NAME_HEADING, _NOT_NAME, email_name_score, person_key
+from .analysis import _NAME_HEADING, _NOT_NAME, email_name_score, is_fax, person_key
 from .media import _name_tokens
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -139,7 +139,7 @@ def people_from_cards(html: str) -> list[dict]:
         email = next((e for e in emails if _email_matches(name, e)), None)
         if email is None and closed and len(emails) == 1:
             email = emails[0]
-        phone = next(iter(PHONE.findall(card)), None)
+        phone = next((m.group(0) for m in PHONE.finditer(card) if not is_fax(card, m.start(), m.end())), None)
         title = next((p for p in parts if _title_like(p)), None)
         location = next((p for p in parts if LOCATION.search(p) and len(p) < 80), None)
         section = None

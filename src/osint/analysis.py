@@ -37,16 +37,35 @@ def deobfuscate(text: str) -> str:
 _EXTENSION = re.compile(r"(?:ext\.?|x|extension)\s*\d", re.I)
 
 
+_FAX_BEFORE = re.compile(r"(?:\bfax|\bfacsimile|\bf\s*[:.])\s*(?:number|no\.?|#)?\s*[:.|\-]?\s*"
+                         r"(?:\+?1[\s.\-]?)?\(?\s*$", re.I)
+_PHONE_AND_FAX = re.compile(r"\b(?:phone|tel|telephone|voice)\s*(?:/|&|and)\s*fax\b", re.I)
+# after the number, on the same line: "(fax)", or a bare "fax" that is not the next number's label ("Fax: ...")
+_FAX_AFTER = re.compile(r"^[ \t]*[\[(][ \t]*(?:fax|facsimile)[ \t]*[\])]|"
+                        r"^[ \t,;\-]*(?:fax|facsimile)\b(?![ \t]*(?:[:#|]|number\b|no\b|\(?\+?\d))", re.I)
+
+
+def is_fax(text: str, start: int, end: int) -> bool:
+    """True when the number at text[start:end] is labelled as a fax ('Fax: (309) 677-2222', 'F: ...',
+    '(309) 677-2222 (fax)'). A 'Phone/Fax:' number is a phone too."""
+    before = text[max(0, start - 24):start]
+    if _FAX_BEFORE.search(before) and not _PHONE_AND_FAX.search(before):
+        return True
+    return bool(_FAX_AFTER.match(text[end:end + 12]))
+
+
 def number_on_page(number: str, text: str) -> bool:
-    """True when the phone number's digits appear in `text` as one number.
+    """True when the phone number's digits appear in `text` as one number, and not only as a fax.
 
     Compared on the last 10 digits (so "+1 (309) 677-2587" matches "tel:3096772587"), with only
     separators between the digits and no other digit right before or after them (a lone leading country
-    code '1' is fine). Extensions are not compared."""
+    code '1' is fine). Extensions are not compared. A number the page only lists as a fax is not a phone
+    (a fax was reported as people's phone when it sat next to their email)."""
     d = digits(_EXTENSION.split(number, 1)[0])[-10:]
     if len(d) < 7:
         return False
-    return bool(re.search(r"(?:(?<!\d)|(?<=(?<!\d)1))" + r"\W{0,3}".join(d) + r"(?!\d)", text or ""))
+    pattern = r"(?:(?<!\d)|(?<=(?<!\d)1))" + r"\W{0,3}".join(d) + r"(?!\d)"
+    return any(not is_fax(text, m.start(), m.end()) for m in re.finditer(pattern, text or ""))
 
 
 def verify_contact(email: str | None, phone: str | None, page_text: str) -> tuple[str | None, str | None]:

@@ -4,17 +4,39 @@ Listing pages often show only name + title; the linked profile page carries the 
 Extraction is deterministic and conservative (precision over recall):
   * email  - must be on the target's domain and built from the person's name (analysis.email_name_score:
              jdoe, jane.doe, akbacon...; a short surname inside another word does not count)
-  * phone  - the phone number closest to that email (or to the person's name) on the page
+  * phone  - the phone number closest to that email (or to the person's name) on the page; numbers
+             labelled as a fax are skipped
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 
-from .analysis import email_name_score, emails_in, normalize_phone, person_key
-from .media import _name_tokens, _norm
+from .analysis import email_name_score, emails_in, is_fax, normalize_phone, person_key
+from .media import _name_tokens
 
 PHONE_RE = re.compile(r"(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b")
+
+
+def _fold(text: str) -> str:
+    """Lower-case ASCII copy of `text` of the same length (é -> e, an em dash -> space).
+
+    Positions in it are positions in `text`. (The name used to be looked up in a copy with such
+    characters removed, and that position used in the original: on a page with many dashes or curly
+    quotes before the name, the "nearest phone" was measured from the wrong place.)"""
+    out = []
+    for c in text:
+        a = unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode()[:1] if ord(c) > 127 else c
+        out.append(a.lower() if a else " ")
+    return "".join(out)
+
+
+def _name_position(folded: str, tokens: tuple[str, str]) -> int:
+    """Where the person's surname is on the page: preferably right after their first name."""
+    first, last = (re.escape(t) for t in tokens)
+    m = re.search(rf"\b{first}\b.{{0,40}}?\b({last})\b", folded, re.S) or re.search(rf"\b({last})\b", folded)
+    return m.start(1) if m else -1
 
 
 def extract_profile_contacts(text: str, name: str, scope_domain: str) -> tuple[str | None, str | None]:
@@ -22,17 +44,19 @@ def extract_profile_contacts(text: str, name: str, scope_domain: str) -> tuple[s
     tokens = _name_tokens(name)
     if not tokens:
         return None, None
-    lowered = text.lower()
+    lowered = _fold(text)
     emails = [e for e in emails_in(text) if e.split("@", 1)[1] == scope_domain or e.endswith("." + scope_domain)]
     # the best-matching address; among equals, the one the page shows first
     best = max(emails, key=lambda e: (email_name_score(e, name), -lowered.find(e)), default=None)
     email = best if best and email_name_score(best, name) >= 2 else None
 
-    anchor = lowered.find(email) if email else _norm(text).find(tokens[1])
+    anchor = lowered.find(email) if email else _name_position(lowered, tokens)
     phone = None
     if anchor >= 0:
         best = None
         for m in PHONE_RE.finditer(text):
+            if is_fax(text, m.start(), m.end()):
+                continue
             dist = abs(m.start() - anchor)
             if dist <= 250 and (best is None or dist < best[0]):
                 best = (dist, m.group(0).strip())

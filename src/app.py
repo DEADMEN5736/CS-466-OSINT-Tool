@@ -174,6 +174,14 @@ def _use_website(url: str) -> None:
     st.session_state["website_input"] = url
 
 
+def error_lines(errors: list[str]) -> list[str]:
+    """Errors for display, each listed once with a count ('Sitemap skipped ... (x3)')."""
+    counts: dict[str, int] = {}
+    for e in errors or []:
+        counts[e] = counts.get(e, 0) + 1
+    return [e + (f" (×{n})" if n > 1 else "") for e, n in counts.items()]
+
+
 def show_run_log(result: dict) -> None:
     """The run's log lines (what the progress box showed while it ran), collapsed."""
     lines = result.get("log") or []
@@ -236,7 +244,7 @@ with report_tab:
                 "You can still use **Ask the documents** with an index from an earlier run.")
     elif result.get("status") == "failed" or not result.get("report_path"):
         st.error("The run did not complete.")
-        for e in result.get("errors", []):
+        for e in error_lines(result.get("errors", [])):
             st.write("• " + safe_md(e))
         show_run_log(result)
         options = target_options(result)
@@ -432,7 +440,7 @@ with report_tab:
                 st.dataframe(pd.DataFrame(linked)[["name", "title", "manager", "reason"]],
                              width="stretch", hide_index=True)
         with tabs[6]:
-            for e in result.get("errors", []) or ["None"]:
+            for e in error_lines(result.get("errors", [])) or ["None"]:
                 st.write("• " + safe_md(e))
 
 # ----------------------------------------------------------------------------- RAG Q&A

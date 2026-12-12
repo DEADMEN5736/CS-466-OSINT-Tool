@@ -93,7 +93,8 @@ from . import heuristic
 from .tools.subdomains import SubdomainError, enumerate_subdomains
 from .tools.geocode import GeocodeError, geocode_address
 from .tools import identities, wayback
-from .tools.search import SearchError, web_search
+from .tools import search as search_mod
+from .tools.search import SearchError, SearchUnavailable, web_search
 
 
 # --------------------------------------------------------------------------- state
@@ -224,6 +225,7 @@ def validate_input(state: ReconState) -> dict:
         problems.append(str(e))
     USAGE.reset()
     AUDIT.reset()
+    search_mod.reset()
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "website": website, "status": "ok",
@@ -360,6 +362,10 @@ def resolve_target(state: ReconState) -> dict:
     for q in queries:
         try:
             results += web_search(q, max_results=6)
+        except SearchUnavailable as e:  # bad key / plan used up: say so once, stop searching
+            if not e.repeat:
+                errors.append(str(e))
+            break
         except SearchError as e:
             errors.append(str(e))
     cands = state.get("candidates", [])[:10]
@@ -517,14 +523,22 @@ def discover(state: ReconState) -> dict:
         (f"{org} information technology acceptable use policy", "doc"),
     ]
     search_hits = {"people": set(), "doc": set()}
+    search_off = False
     for q, kind in searches:
         try:
             for r in web_search(q, max_results=5, include_domains=scope_domains(scope)):
                 if in_scope(r["url"], scope) and is_crawlable(r["url"]):
                     search_hits[kind].add(r["url"])
+        except SearchUnavailable as e:  # bad key / plan used up: one error, not one per query
+            if not e.repeat:
+                errors.append(str(e))
+            search_off = True
+            break
         except SearchError as e:
             errors.append(str(e))
-    log.append(f"Scoped search hits: {len(search_hits['people'])} people pages, {len(search_hits['doc'])} documents.")
+    log.append(f"Scoped search hits: {len(search_hits['people'])} people pages, {len(search_hits['doc'])} documents"
+               + (" (web search unavailable: see errors; pages come from links and sitemaps only)." if search_off
+                  else "."))
 
     max_pages = state.get("max_pages") or SETTINGS.max_pages
     people_budget = max(1, math.ceil(max_pages * 0.6))

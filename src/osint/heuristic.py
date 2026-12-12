@@ -25,7 +25,7 @@ import unicodedata
 
 from bs4 import BeautifulSoup
 
-from .analysis import _NAME_HEADING, _NOT_NAME, person_key
+from .analysis import _NAME_HEADING, _NOT_NAME, email_name_score, person_key
 from .media import _name_tokens
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -98,9 +98,7 @@ def _title_like(text: str) -> bool:
 
 
 def _email_matches(name: str, email: str) -> bool:
-    first, last = _name_tokens(name) or ("", "")
-    local = email.split("@")[0].lower()
-    return bool(last) and (last[:4] in local or (len(first) > 2 and first in local))
+    return email_name_score(email, name) >= 1  # whole-name formats only: 'Ben' is not in benefits@
 
 
 def people_from_cards(html: str) -> list[dict]:
@@ -187,18 +185,20 @@ def profile_title(html: str, name: str) -> str | None:
 LABEL_CHARS = 60
 ROLE_HINT = re.compile(r"^(help|service|support|info|office|admin|contact|hr|it|tech|desk|dean|president|"
                        r"provost|center|centre|dept|department|team|staff|security|police|payroll|benefits|"
-                       r"finance|records|registrar|admissions|alumni|media|news|web)", re.I)
+                       r"finance|records|registrar|admissions|alumni|media|news|web|library|events|housing|"
+                       r"parking|career|giving|grants|research|billing|bursar|cashier|wellness|tickets|dining|"
+                       r"privacy|legal|titleix|abuse|safety|transfer|enroll|orientation|webmaster|postmaster|"
+                       r"marketing|facilities|compliance|accessibility|disability|counsel|athletics|bookstore|"
+                       r"international|financialaid|finaid|transcripts|graduate|undergrad)", re.I)
 
 
 def _looks_personal(label: str, local: str) -> bool:
-    """A label that is a person's name matching the address (accents and all)."""
+    """A label that is a person's name matching the address (accents and all): 'Juan Ríos Vega' for
+    jriosvega@. An office name is not a person's ('Financial Aid' for financialaid@)."""
     words = label.split()
-    if not 2 <= len(words) <= 4 or not all(w[:1].isupper() for w in words):
+    if not 2 <= len(words) <= 4 or not all(w[:1].isupper() for w in words) or not is_name(label):
         return False
-    from .media import _norm
-
-    last = re.sub(r"[^a-z]", "", _norm(words[-1]))
-    return len(last) >= 3 and last[:4] in local
+    return email_name_score(local + "@x", label) >= 2
 
 
 def spelled_label(local: str, text: str) -> str | None:

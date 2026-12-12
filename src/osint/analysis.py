@@ -83,7 +83,13 @@ _NOT_NAME = {"team", "leadership", "board", "chair", "vice", "office", "staff", 
              "update", "documents", "document", "scorecard", "balanced", "innovations", "innovation", "initiatives",
              "priorities", "report", "reports", "policy", "policies", "overview", "history", "goals", "awards",
              "award", "highlights", "opportunities", "partners", "supporting", "frequently", "asked", "questions",
-             "hours", "location", "locations", "directions", "calendar", "forms", "form", "guidelines", "boundary"}
+             "hours", "location", "locations", "directions", "calendar", "forms", "form", "guidelines", "boundary",
+             # office names that read like "First Last" ("Financial Aid", "Campus Recreation")
+             "financial", "aid", "library", "libraries", "housing", "parking", "dining", "athletics", "admission",
+             "admissions", "registrar", "career", "careers", "accounts", "billing", "bursar", "payroll", "benefits",
+             "facilities", "marketing", "communications", "counseling", "wellness", "recreation", "campus",
+             "international", "global", "graduate", "undergraduate", "records", "safety", "public", "relations",
+             "media", "help", "desk", "helpdesk", "operations", "general", "inquiries"}
 
 
 def name_headings(html: str) -> list[str]:
@@ -272,11 +278,72 @@ def _locate_names(names: list[str], text: str) -> dict[str, list[int]]:
     return {**full, **{n: [p for p in ps if p not in claimed] for n, ps in surname_only.items()}}
 
 
-def email_matches_name(email: str, name: str) -> bool:
+def email_name_score(email: str, name: str) -> int:
+    """How plainly an email address is built from a person's name.
+
+    3 - a usual format: jdoe, j.doe, jane.doe, janedoe, doej, doe.jane, doe, also with a middle initial
+        (akbacon, john.q.doe) or a trailing number (jdoe2), or as one part of the address (jdoe.hr,
+        bob.smith);
+    2 - the surname comes after the first initial or name plus middle names or particles, whole or as
+        initials (jriosvega, mgarcialopez, lvanbeethoven), is cut short (cwashing for Washington), or is
+        a long surname (7+ letters) found anywhere in the address;
+    1 - first-name formats only (jane, janed, jane.admin);
+    0 - no visible link.
+
+    Short names never match by substring: Li is not in library@, Ben not in benefits@, Ward not in
+    awards@, Park not in parking@ (substring tests did match them, which dropped those shared mailboxes
+    as "a staff member's own address" and kept neighbours' addresses on the wrong person)."""
     parts = _name_parts(name)
-    local = email.split("@")[0].lower()
-    return bool(parts) and (parts[1].replace("-", "") in local.replace("-", "")
-                            or any(fn(*parts) == local for fn in PATTERNS.values()))
+    local = re.sub(r"\d+$", "", (email or "").split("@", 1)[0].lower())
+    toks = [re.sub(r"\d+$", "", t) for t in re.split(r"[._+\-]+", local) if t]
+    toks = [t for t in toks if t]
+    compact = "".join(toks)
+    if not parts or not compact:
+        return 0
+    first_parts = [x for x in re.split(r"[-']", parts[0]) if x]
+    last_parts = [x for x in re.split(r"[-']", parts[1]) if x]
+    if not first_parts or not last_parts:
+        return 0
+    firsts = list(dict.fromkeys(["".join(first_parts)] + [x for x in first_parts if len(x) > 1]))
+    lasts = list(dict.fromkeys(["".join(last_parts)] + [x for x in last_parts if len(x) > 1]))
+    fi = firsts[0][0]
+    pieces = [compact] + (toks if len(toks) > 1 else [])
+
+    def strong(piece: str) -> bool:
+        for last in lasts:
+            le = re.escape(last)
+            if piece in {fi + last, last, last + fi} | {f + last for f in firsts} | {last + f for f in firsts}:
+                return True
+            if re.fullmatch(f"{fi}[a-z]{le}|{le}{fi}[a-z]", piece) or any(
+                    re.fullmatch(f"{re.escape(f)}[a-z]{le}", piece) for f in firsts):
+                return True
+        return False
+
+    if any(strong(x) for x in pieces):
+        return 3
+    middles = [re.sub(r"[-']", "", w) for w in _name_words(name)[1:-1]][:3]
+    fills = {""}
+    for m in middles:  # each middle word whole, as its initial, or left out
+        fills = {f + x for f in fills for x in ("", m[0], m)}
+    for last in lasts:
+        heads = {fi} | set(firsts)
+        if any(compact == h + f + last for h in heads for f in fills) or compact in {m + last for m in middles}:
+            return 2
+        if re.fullmatch(f"{fi}[a-z]{{0,4}}{re.escape(last)}", compact):
+            return 2
+        if len(last) >= 7 and last in compact:
+            return 2
+        rest = compact[1:] if compact.startswith(fi) else ""
+        if len(last) >= 6 and any(5 <= len(r) < len(last) and last.startswith(r) for r in (rest, rest[1:])):
+            return 2
+    if any(compact in {f, f + lasts[0][0]} or (len(f) >= 3 and f in toks) for f in firsts):
+        return 1
+    return 0
+
+
+def email_matches_name(email: str, name: str) -> bool:
+    """Any visible link between the address and the person's name (see email_name_score)."""
+    return email_name_score(email, name) >= 1
 
 
 def attribute_contacts(name: str, email: str | None, phone: str | None, page_text: str,
@@ -304,13 +371,17 @@ def attribute_contacts(name: str, email: str | None, phone: str | None, page_tex
     return email, phone
 
 
-def _name_parts(full_name: str) -> tuple[str, str] | None:
-    # drop titles / suffixes / middle initials
+def _name_words(full_name: str) -> list[str]:
+    """Lower-case ASCII name words without titles, suffixes or middle initials."""
     tokens = [t for t in re.split(r"[\s,]+", _ascii(full_name))
               if t and t.strip(".") not in {"dr", "mr", "mrs", "ms", "mx", "prof", "jr", "sr", "ii", "iii", "iv",
                                             "phd", "md", "hon", "rev", "esq", "dds", "edd", "cpa"}]
     tokens = [re.sub(r"[^a-z\-']", "", t) for t in tokens]
-    tokens = [t for t in tokens if len(t) > 1]
+    return [t for t in tokens if len(t) > 1]
+
+
+def _name_parts(full_name: str) -> tuple[str, str] | None:
+    tokens = _name_words(full_name)
     if len(tokens) < 2:
         return None
     return tokens[0], tokens[-1].replace("'", "")

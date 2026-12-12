@@ -2,7 +2,8 @@
 
 Listing pages often show only name + title; the linked profile page carries the contact details.
 Extraction is deterministic and conservative (precision over recall):
-  * email  - must be on the target's domain and its local part must contain the person's last name
+  * email  - must be on the target's domain and built from the person's name (analysis.email_name_score:
+             jdoe, jane.doe, akbacon...; a short surname inside another word does not count)
   * phone  - the phone number closest to that email (or to the person's name) on the page
 """
 
@@ -10,21 +11,10 @@ from __future__ import annotations
 
 import re
 
-from .analysis import emails_in, normalize_phone, person_key
+from .analysis import email_name_score, emails_in, normalize_phone, person_key
 from .media import _name_tokens, _norm
 
 PHONE_RE = re.compile(r"(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b")
-
-
-def _email_score(email: str, tokens: tuple[str, str]) -> int:
-    local = email.split("@", 1)[0].lower().replace(".", "").replace("_", "").replace("-", "")
-    first, last = tokens
-    score = 0
-    if last in local:
-        score += 2
-        if local.startswith(first) or local.startswith(first[0]):
-            score += 1
-    return score
 
 
 def extract_profile_contacts(text: str, name: str, scope_domain: str) -> tuple[str | None, str | None]:
@@ -34,8 +24,9 @@ def extract_profile_contacts(text: str, name: str, scope_domain: str) -> tuple[s
         return None, None
     lowered = text.lower()
     emails = [e for e in emails_in(text) if e.split("@", 1)[1] == scope_domain or e.endswith("." + scope_domain)]
-    scored = sorted(((_email_score(e, tokens), e) for e in emails), reverse=True)
-    email = scored[0][1] if scored and scored[0][0] >= 2 else None
+    # the best-matching address; among equals, the one the page shows first
+    best = max(emails, key=lambda e: (email_name_score(e, name), -lowered.find(e)), default=None)
+    email = best if best and email_name_score(best, name) >= 2 else None
 
     anchor = lowered.find(email) if email else _norm(text).find(tokens[1])
     phone = None

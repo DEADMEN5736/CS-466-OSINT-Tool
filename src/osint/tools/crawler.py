@@ -408,7 +408,7 @@ class ScopedFetcher:
         text, links = html_to_text(html, r.url)
         if needs_render(html, text) and render_status()[0]:  # JS-only directory: render, same scope rules
             try:
-                html = render(r.url, self.scope_domain)
+                html = render(r.url, self.scope_domain, fetcher=self)  # its robots.txt and rate limit apply
                 text, links = html_to_text(html, r.url)
                 return FetchedPage(url=r.url, content_type="html", text=text, links=links, html=html, rendered=True)
             except RenderError:

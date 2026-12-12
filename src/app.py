@@ -52,6 +52,24 @@ st.title("🔎 OSINT Recon")
 st.caption("Passive reconnaissance: physical address → organization → website → people, documents, "
            "an Excel report, and a Q&A agent over everything collected.")
 
+LOCAL_ADDRESSES = {"localhost", "127.0.0.1", "::1"}
+
+
+def network_exposure_warning() -> str | None:
+    """Warning when other machines can open this app (Streamlit listens on every interface unless
+    server.address is set, as the repository's .streamlit/config.toml does)."""
+    address = (st.get_option("server.address") or "").strip().strip("[]").lower()
+    if address in LOCAL_ADDRESSES:
+        return None
+    where = f"server.address = {address}" if address else "every network interface (Streamlit's default)"
+    return (f"This app accepts connections from other machines ({where}). Anyone on the network can start "
+            "scans and open the reports, which contain people's contact details. Start it from the "
+            "repository folder (its .streamlit/config.toml keeps it local) unless the network is trusted.")
+
+
+if exposure := network_exposure_warning():
+    st.warning("⚠️ " + exposure)
+
 # ----------------------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Target")

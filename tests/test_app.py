@@ -160,3 +160,26 @@ def test_gallery_shows_local_copies_and_does_not_load_remote_photos(tmp_path):
     shown = [m.value for m in at.markdown]
     assert any("[photo](https://www.x.edu/b.jpg) (not loaded)" in v for v in shown)
     assert any(t.label.startswith("Load the 1 photos") and t.value is False for t in at.toggle)
+
+
+def test_streamlit_config_keeps_the_app_local_and_sends_no_usage_stats():
+    import tomllib
+    from pathlib import Path
+
+    cfg = tomllib.loads((Path(__file__).resolve().parents[1] / ".streamlit" / "config.toml").read_text("utf-8"))
+    assert cfg["server"]["address"] == "localhost"
+    assert cfg["browser"]["gatherUsageStats"] is False
+
+
+def test_app_warns_when_reachable_from_the_network(monkeypatch):
+    import streamlit
+    from streamlit.testing.v1 import AppTest
+
+    real = streamlit.get_option
+    for address, warned in (("0.0.0.0", True), ("", True), ("localhost", False), ("127.0.0.1", False)):
+        monkeypatch.setattr(streamlit, "get_option",
+                            lambda key, a=address: a if key == "server.address" else real(key))
+        at = AppTest.from_file(str(APP), default_timeout=60)
+        at.run()
+        assert not at.exception
+        assert any("accepts connections from other machines" in w.value for w in at.warning) == warned, address

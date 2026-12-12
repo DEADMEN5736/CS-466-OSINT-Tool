@@ -1,0 +1,11 @@
+# Streamlit settings for this project (read when the app is started from the repository root).
+
+[server]
+# Local only. The app shows reports with people's contact details and can start scans, so it must not
+# be reachable from the rest of the network (Streamlit's default is every interface, e.g. campus Wi-Fi).
+# To demo from another machine on a network you trust: streamlit run src/app.py --server.address 0.0.0.0
+address = "localhost"
+
+[browser]
+# No usage statistics sent to Streamlit.
+gatherUsageStats = false

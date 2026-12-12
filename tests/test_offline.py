@@ -1090,3 +1090,33 @@ def test_models_read_obfuscated_emails():
     assert Employee(name="Jo Doe", email="JDoe [at] X.edu").email == "jdoe@x.edu"
     assert RoleContact(label="IT", email="help(at)x(dot)edu").email == "help@x.edu"
     assert Employee(name="Jo Doe", email="not an email").email is None
+
+
+def test_ip_and_single_label_targets_are_their_own_scope():
+    from osint.tools.crawler import in_scope, registered_domain, scope_label
+
+    assert registered_domain("http://127.0.0.1:8765/") == "127.0.0.1"          # was '0.1'
+    assert registered_domain("http://[::1]:8000/x") == "::1"
+    assert registered_domain("http://localhost:8501/") == "localhost"
+    assert registered_domain("https://www.cs.bradley.edu/x") == "bradley.edu"
+    assert registered_domain("https://www.ox.ac.uk/") == "ox.ac.uk"
+    assert in_scope("http://127.0.0.1:8765/staff/1.html", "127.0.0.1")
+    assert not in_scope("http://10.0.0.1/", registered_domain("http://127.0.0.1/"))   # '.0.1' matched it
+    assert scope_label("127.0.0.1") == "127.0.0.1" and scope_label("bradley.edu") == "*.bradley.edu"
+
+
+def test_lab_ip_target_skips_dns_certificate_and_archive_lookups(monkeypatch):
+    from osint import graph
+    from osint.tools import wayback
+
+    def never(*a, **k):
+        raise AssertionError("third-party lookup for a target without a domain name")
+
+    monkeypatch.setattr(graph, "email_security", never)
+    monkeypatch.setattr(graph, "enumerate_subdomains", never)
+    monkeypatch.setattr(wayback, "CHECK_LIMIT", 5)
+    monkeypatch.setattr(wayback, "archived_urls", never)
+    state = {"target": {"name": "Lab", "website": "http://127.0.0.1:8765/"}}
+    out = graph.infra_recon(state)
+    assert out["subdomains"] == {} and "skipped" in out["log"][0]
+    assert "skipped" in graph.archive_recon(state)["log"][0]

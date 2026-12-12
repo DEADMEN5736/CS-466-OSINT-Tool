@@ -131,10 +131,27 @@ class FetchError(RuntimeError):
     pass
 
 
+def is_bare_host(host: str) -> bool:
+    """An IP address or a one-label name ('localhost'): no registered domain to widen to."""
+    import ipaddress
+
+    host = (host or "").lower().strip(".").strip("[]")
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return "." not in host
+
+
 def registered_domain(url_or_host: str) -> str:
-    """'https://www.cs.bradley.edu/x' -> 'bradley.edu'"""
+    """'https://www.cs.bradley.edu/x' -> 'bradley.edu'; an IP address or 'localhost' is its own scope.
+
+    (The last two labels of 127.0.0.1 are '0.1', which put every address ending in .0.1 in scope and
+    sent DNS, certificate and archive look-ups for '0.1' to third parties in a lab run.)"""
     host = urlparse(url_or_host).hostname if "://" in url_or_host else url_or_host
     host = (host or "").lower().strip(".")
+    if is_bare_host(host):
+        return host.strip("[]")
     parts = host.split(".")
     if len(parts) >= 3 and ".".join(parts[-2:]) in _TWO_LEVEL_SUFFIXES:
         return ".".join(parts[-3:])
@@ -179,7 +196,7 @@ def scope_domains(scope: str) -> list[str]:
 
 
 def scope_label(scope: str) -> str:
-    return ", ".join(f"*.{d}" for d in scope_domains(scope))
+    return ", ".join(d if is_bare_host(d) else f"*.{d}" for d in scope_domains(scope))
 
 
 def in_scope(url: str, scope_domain: str) -> bool:

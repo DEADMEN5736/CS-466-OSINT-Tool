@@ -426,6 +426,9 @@ def infra_recon(state: ReconState) -> dict:
     Each is optional - a failure is logged and the run continues.
     """
     domain = registered_domain(state["target"]["website"])
+    if crawler_mod.is_bare_host(domain):  # lab target such as http://127.0.0.1:8080/ (SSRF guard off)
+        return {"email_security": {}, "subdomains": {},
+                "log": [f"Target {domain} has no domain name: DNS email checks and certificate logs skipped."]}
     out: dict[str, Any] = {"errors": [], "log": []}
     try:
         sec = email_security(domain)
@@ -458,6 +461,8 @@ def archive_recon(state: ReconState) -> dict:
     if wayback.CHECK_LIMIT <= 0:
         return {"log": ["Web archive check disabled (OSINT_WAYBACK_CHECK=0)."]}
     scope = registered_domain(state["target"]["website"])
+    if crawler_mod.is_bare_host(scope):
+        return {"log": [f"Web archive check skipped: target {scope} has no domain name."]}
     try:
         archived = wayback.archived_urls(scope)
     except wayback.WaybackError as e:
@@ -1134,7 +1139,7 @@ def _email_sec_brief(sec: dict) -> str:
 
 def export(state: ReconState) -> dict:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    name = (state.get("scope_domain") or "target").replace(".", "_")
+    name = re.sub(r"[^A-Za-z0-9-]+", "_", state.get("scope_domain") or "target").strip("_") or "target"
     path = SETTINGS.output_dir / f"osint_{name}_{stamp}.xlsx"
     changes, change_log = {}, []
     audit_summary = AUDIT.summary(state.get("crawl_scope") or state.get("scope_domain"))

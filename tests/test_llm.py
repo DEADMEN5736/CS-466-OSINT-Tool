@@ -129,3 +129,49 @@ def test_no_llm_mode_needs_website_but_no_groq_key(monkeypatch):
     assert ok["status"] == "ok"
     bad = graph.validate_input({"company_name": "X College", "authorized": True})
     assert bad["status"] == "failed" and "No-LLM mode needs the in-scope website" in bad["errors"][0]
+
+
+def test_retry_hint_with_hours():
+    assert llm.retry_after_seconds("Please try again in 1h33m7.5s. Need more tokens?") == 3600 + 33 * 60 + 7.5
+    assert llm.retry_after_seconds("Please try again in 2h0m0s") == 7200
+    assert llm.retry_after_seconds("Please try again in 6m54s") == 414
+
+
+def test_daily_quota_mark_expires_when_groq_says_so(monkeypatch):
+    calls = []
+    now = [1_000_000.0]
+    monkeypatch.setattr(llm.time, "time", lambda: now[0])
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    daily = _fake_groq_error(groq.RateLimitError, 429, "Rate limit reached on tokens per day (TPD): Limit "
+                                                        "200000, Used 199999. Please try again in 1h2m0s.")
+    errors = {(llm.SETTINGS.primary_model, "function_calling"): daily}
+    monkeypatch.setattr(llm, "_chat", lambda model, retries=2: _fake_chat_factory(calls, errors)(model))
+    monkeypatch.setattr(llm, "_budgets", {})
+    monkeypatch.setattr(llm, "_exhausted", {})
+    monkeypatch.setattr(llm, "RESERVE_MODELS", [])
+    monkeypatch.setattr(llm, "local_status", lambda: (False, "off"))
+    assert llm.invoke_structured(TargetCompany, "a").name == llm.SETTINGS.fallback_model
+    assert llm._exhausted[llm.SETTINGS.primary_model] == now[0] + 3720
+    calls.clear()
+    now[0] += 3600                                        # still inside the quota window: skipped
+    llm.invoke_structured(TargetCompany, "b")
+    assert all(m != llm.SETTINGS.primary_model for m, _ in calls)
+    errors.clear()
+    calls.clear()
+    now[0] += 200                                         # past Groq's hint: the primary model is back
+    assert llm.invoke_structured(TargetCompany, "c").name == llm.SETTINGS.primary_model
+    assert llm.SETTINGS.primary_model not in llm._exhausted
+
+
+def test_all_models_out_of_quota_says_when_one_is_back(monkeypatch):
+    import pytest
+
+    now = [5_000.0]
+    monkeypatch.setattr(llm.time, "time", lambda: now[0])
+    monkeypatch.setattr(llm, "RESERVE_MODELS", [])
+    monkeypatch.setattr(llm, "local_status", lambda: (False, "off"))
+    monkeypatch.setattr(llm, "_exhausted", {llm.SETTINGS.primary_model: now[0] + 4000,
+                                            llm.SETTINGS.fallback_model: now[0] + 300})
+    with pytest.raises(llm.LLMError, match="available again in about 5 min"):
+        llm.invoke_structured(TargetCompany, "x")
+    assert llm._human_wait(4000) == "1 h 7 min" and llm._human_wait(20) == "a minute"

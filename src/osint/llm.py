@@ -106,12 +106,39 @@ def _chat(model: str, max_retries: int = 2):
     return ChatGroq(model=model, temperature=0, max_retries=max_retries, timeout=90, **kw)
 
 
-# Models whose *daily* quota is exhausted: skip them for the rest of the process instead of sleeping.
+# Models whose *daily* quota is exhausted -> the time (epoch seconds) they may be tried again. They are
+# skipped instead of slept on. Groq says when the quota frees up ("Please try again in 1h12m5s"); the
+# Streamlit app runs for days, so a model must come back after that instead of staying off until a restart.
 _exhausted: dict[str, float] = {}
+DAILY_RETRY_DEFAULT = 3600.0  # when the 429 gives no hint
 
 
 def is_daily_limit(message: str) -> bool:
     return "tokens per day" in message or "(TPD)" in message or "requests per day" in message or "(RPD)" in message
+
+
+def mark_exhausted(model: str, message: str) -> float:
+    """Skip `model` until its daily quota frees up, as the 429 message says. Returns the seconds."""
+    seconds = retry_after_seconds(message, DAILY_RETRY_DEFAULT)
+    _exhausted[model] = time.time() + seconds
+    return seconds
+
+
+def is_exhausted(model: str) -> bool:
+    """True while `model`'s daily quota is used up; forgets the mark once the retry time has passed."""
+    until = _exhausted.get(model)
+    if until is None:
+        return False
+    if time.time() >= until:
+        _exhausted.pop(model, None)
+        return False
+    return True
+
+
+def exhausted_models() -> dict[str, float]:
+    """{model: seconds until it may be tried again} for every model that is still out of daily quota."""
+    now = time.time()
+    return {m: until - now for m, until in list(_exhausted.items()) if is_exhausted(m)}
 
 
 def structured(schema: type[T]) -> Runnable:
@@ -221,12 +248,20 @@ def estimate_tokens(text: str) -> int:
 
 
 def retry_after_seconds(message: str, default: float = 10.0) -> float:
-    """Parse Groq's 'Please try again in 1m2.5s' / 'in 7.66s' / 'in 450ms' hints."""
-    m = re.search(r"try again in (?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:([\d.]+)ms)?", message)
+    """Parse Groq's 'Please try again in 1h33m7.1s' / 'in 1m2.5s' / 'in 7.66s' / 'in 450ms' hints."""
+    m = re.search(r"try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?(?:([\d.]+)ms)?", message)
     if not m or not any(m.groups()):
         return default
-    mins, secs, ms = m.groups()
-    return int(mins or 0) * 60 + float(secs or 0) + float(ms or 0) / 1000
+    hours, mins, secs, ms = m.groups()
+    return int(hours or 0) * 3600 + int(mins or 0) * 60 + float(secs or 0) + float(ms or 0) / 1000
+
+
+def _human_wait(seconds: float) -> str:
+    """4000 -> '1 h 7 min', 300 -> '5 min', 20 -> 'a minute'."""
+    minutes = round(seconds / 60)
+    if minutes < 2:
+        return "a minute"
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
 
 
 # ----------------------------------------------------------------------------- usage stats
@@ -356,7 +391,7 @@ def _attempts() -> list[tuple[str, str]]:
     order += [(m, "function_calling") for m in RESERVE_MODELS if m not in (p, f)]
     if local_status()[0]:
         order.append((LOCAL_PREFIX + LOCAL_MODEL, "json_schema"))
-    return [(m, meth) for m, meth in order if m not in _exhausted]
+    return [(m, meth) for m, meth in order if not is_exhausted(m)]
 
 
 def _plan(attempts: list[tuple[str, str]], est: int) -> tuple[list[tuple[str, str]], bool]:
@@ -437,7 +472,10 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
     est = estimate_tokens(prompt)
     attempts = _attempts()
     if not attempts:
-        raise LLMError("All models have exhausted their daily token quota.")
+        waits = exhausted_models()
+        soonest = min(waits.values()) if waits else 0
+        raise LLMError("All models have exhausted their daily token quota"
+                       + (f"; the first is available again in about {_human_wait(soonest)}." if soonest else "."))
     attempts = [a for a in attempts if fits(a[0], est)] or attempts  # if none fit, let the API say why
     # Spillover: each Groq model has its own token budget, so prefer one with room over idling.
     attempts, spilled = _plan(attempts, est)
@@ -445,7 +483,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
         USAGE.add(spillovers=1)
     last_err: Exception | None = None
     for i, (model, method) in enumerate(attempts):
-        if model in _exhausted:
+        if is_exhausted(model):
             continue
         if i:
             USAGE.add(fallbacks=1)
@@ -458,7 +496,7 @@ def invoke_structured(schema: type[T], prompt: str, retries_on_429: int = 2) -> 
             except groq.RateLimitError as e:
                 last_err = e
                 if is_daily_limit(str(e)):
-                    _exhausted[model] = time.time()
+                    mark_exhausted(model, str(e))
                     USAGE.add(rate_limited=1)
                     USAGE.note_limit(model, "per-day")
                     break

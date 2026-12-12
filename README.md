@@ -133,7 +133,7 @@ Q&A agent (create_agent + tools + memory)
   - When the primary model would make a call wait, the call **spills over** to the fallback model, which has its own budget. If both are blocked for more than 30 s or exhausted, a **reserve model** (`OSINT_RESERVE_MODELS`, default gpt-oss-safeguard-20b, with its own daily quota) takes the call.
   - On HTTP 429 per-minute errors the tool sleeps for the server's retry hint.
   - **Per-model request caps:** Groq's free-tier tokens-per-minute cap differs per model (the reserve model allows only 2,000), and a single request above it is refused with HTTP 413. The first 413 teaches the tool that model's real cap (`Limit 2000` in the error), its token budget shrinks to match, the refused request's tokens are refunded, and later prompts that cannot fit skip that model instead of wasting a call. Caps can also be preset with `OSINT_MODEL_TPM`.
-  - On **daily-quota** errors the model is marked exhausted and skipped for the rest of the run, with no waiting.
+  - On **daily-quota** errors the model is marked exhausted and skipped, with no waiting, until the time Groq gives in the error ("try again in 1h12m5s"; 1 hour if no hint). A Streamlit app left running picks the model up again afterwards instead of needing a restart, and when every model is out the error says when the first one is back.
   - On malformed tool calls (HTTP 400) it moves to the fallback model, then to JSON-schema mode.
   - gpt-oss models run with `reasoning_effort=low`, which cut reasoning tokens by about 95% in testing.
   - Optionally, a **local model** via Ollama (`OSINT_LOCAL_MODEL`) is the last fallback for both extraction and the Q&A agent, so a demo never stalls when every Groq quota is spent.

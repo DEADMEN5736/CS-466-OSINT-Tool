@@ -56,7 +56,9 @@ def _save(url: str, content_type: str, body: bytes) -> Path | None:
 
 
 def _download_gravatar(url: str) -> tuple[str, bytes]:
-    r = requests.get(url, headers={"User-Agent": SETTINGS.user_agent}, timeout=15)
+    # No redirects: Gravatar answers a missing avatar with a 302 to the URL in the 'd=' parameter, and a
+    # photo URL copied from a target page can name any host there (an internal address, too).
+    r = requests.get(url, headers={"User-Agent": SETTINGS.user_agent}, timeout=15, allow_redirects=False)
     AUDIT.record("third-party", url, f"HTTP {r.status_code}", "photo copy", service="Gravatar")
     r.raise_for_status()
     return r.headers.get("Content-Type", ""), r.content[:MAX_PHOTO_BYTES + 1]

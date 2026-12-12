@@ -55,6 +55,7 @@ FETCH_RETRIES = max(0, int(os.getenv("OSINT_FETCH_RETRIES", "1")))  # extra trie
 ROBOTS_RETRIES = max(2, FETCH_RETRIES)  # robots.txt gates the whole site, so it gets more chances
 RETRY_STATUS = {429, 502, 503, 504}
 MAX_RETRY_WAIT = 30.0
+MAX_REDIRECTS = 5  # RFC 9309 asks crawlers to follow at least five for robots.txt; plenty for pages too
 CONNECT_TIMEOUT = float(os.getenv("OSINT_CONNECT_TIMEOUT", "10"))  # a host that won't even connect is down
 
 
@@ -260,6 +261,49 @@ class ScopedFetcher:
             attempt += 1
             time.sleep(wait)
 
+    # -- redirects --
+    def _hop_problem(self, url: str) -> tuple[str, str] | None:
+        """(audit outcome, reason) when `url` may not be requested at all (scope, non-public host), else None."""
+        if not in_scope(url, self.scope_domain):
+            return "out of scope", f"scope {scope_label(self.scope_domain)}"
+        if SSRF_GUARD:
+            ok, why = host_is_public(urlparse(url).hostname or "")
+            if not ok:
+                return "non-public host", why
+        return None
+
+    def _request(self, url: str, retries: int, timeout: float, check_robots: bool,
+                 stream: bool = False) -> requests.Response:
+        """GET that follows redirects itself, checking every hop BEFORE it is requested.
+
+        With requests' own redirect handling the next location is fetched first and can only be checked
+        afterwards: an in-scope page answering '302 Location: http://169.254.169.254/' or
+        'https://other-company.com/' would already have sent that request, and the audit log would have
+        filed it under the in-scope URL. Here each hop must be in scope, on a public host and (for
+        pages) allowed by that host's robots.txt, and each request is logged under its real URL."""
+        current = url
+        for _ in range(MAX_REDIRECTS + 1):
+            r = self._get_retrying(current, retries, timeout=timeout, stream=stream, allow_redirects=False)
+            if not r.is_redirect:
+                return r
+            nxt = normalize_url(r.headers.get("Location", ""), current)
+            AUDIT.record("target", current, f"HTTP {r.status_code}", f"redirect to {nxt}")
+            try:
+                r.close()
+            except Exception:
+                pass
+            problem = self._hop_problem(nxt)
+            if problem:
+                AUDIT.record("blocked", nxt, f"redirect: {problem[0]}", f"from {current}; {problem[1]}")
+                raise OutOfScopeError(f"Redirected out of scope: {url} -> {nxt} ({problem[1]})")
+            if check_robots and not self.robots_allows(nxt):
+                p = urlparse(nxt)
+                note = self.robots_notes.get(f"{p.scheme}://{p.netloc}")
+                AUDIT.record("blocked", nxt, "robots.txt", f"redirect from {current}" + (f"; {note}" if note else ""))
+                raise FetchError(f"Disallowed by robots.txt: {url} redirects to {nxt}")
+            current = nxt
+        raise FetchError(f"Too many redirects (more than {MAX_REDIRECTS}): {url}")
+
     # -- politeness --
     def _throttle(self) -> None:
         with self._lock:
@@ -277,8 +321,8 @@ class ScopedFetcher:
             # error -> robots.txt is *unreachable*, and the crawler MUST assume complete disallow.
             rp = urllib.robotparser.RobotFileParser()
             try:
-                r = self._get_retrying(root + "/robots.txt", ROBOTS_RETRIES, timeout=SETTINGS.request_timeout)
-                AUDIT.record("target", root + "/robots.txt", f"HTTP {r.status_code}", "robots.txt")
+                r = self._request(root + "/robots.txt", ROBOTS_RETRIES, SETTINGS.request_timeout, check_robots=False)
+                AUDIT.record("target", r.url or root + "/robots.txt", f"HTTP {r.status_code}", "robots.txt")
                 if r.status_code >= 500:
                     rp.disallow_all = True
                     self.robots_notes[root] = f"robots.txt unreachable (HTTP {r.status_code}): site treated as disallowed (RFC 9309)"
@@ -288,6 +332,10 @@ class ScopedFetcher:
                 AUDIT.record("target", root + "/robots.txt", "error", type(e).__name__)
                 rp.disallow_all = True
                 self.robots_notes[root] = f"robots.txt unreachable ({type(e).__name__}): site treated as disallowed (RFC 9309)"
+            except (OutOfScopeError, FetchError) as e:
+                # the rules can't be read without leaving the scope (or the redirects never end): stay out
+                rp.disallow_all = True
+                self.robots_notes[root] = f"robots.txt not readable within scope ({e}): site treated as disallowed"
             self._robots[root] = rp
         rp = self._robots[root]
         return rp.can_fetch(SETTINGS.user_agent, url) if rp else True
@@ -322,16 +370,18 @@ class ScopedFetcher:
                 raise FetchError(f"{meta['error']} (cached failure)")
             return _cached_response(meta, body)
         try:
-            r = self._get_retrying(url, FETCH_RETRIES, timeout=timeout or SETTINGS.request_timeout,
-                                   stream=True, allow_redirects=True)
+            r = self._request(url, FETCH_RETRIES, timeout or SETTINGS.request_timeout, check_robots=True,
+                              stream=True)
             r.raise_for_status()
         except requests.RequestException as e:
             status = getattr(getattr(e, "response", None), "status_code", None)
-            AUDIT.record("target", url, f"HTTP {status}" if status else "error", type(e).__name__)
+            failed = getattr(getattr(e, "response", None), "url", None) or url
+            AUDIT.record("target", failed, f"HTTP {status}" if status else "error", type(e).__name__)
             if isinstance(e, (requests.Timeout, requests.HTTPError)):  # don't retry these again for a while
                 self.cache.put(url, {"url": url, "error": f"Failed to fetch {url}: {e}"})
             raise FetchError(f"Failed to fetch {url}: {e}") from e
-        AUDIT.record("target", url, f"HTTP {r.status_code}", f"redirected to {r.url}" if r.url != url else "")
+        r.url = r.url or url
+        AUDIT.record("target", r.url, f"HTTP {r.status_code}", f"redirected from {url}" if r.url != url else "")
         if not in_scope(r.url, self.scope_domain):
             AUDIT.record("blocked", r.url, "redirect out of scope", f"from {url}")
             raise OutOfScopeError(f"Redirected out of scope: {url} -> {r.url}")

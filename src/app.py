@@ -412,16 +412,18 @@ with report_tab:
                 st.dataframe(pd.DataFrame(result["org_socials"]), width="stretch", hide_index=True,
                              column_config={"url": st.column_config.LinkColumn("URL")})
         with tabs[3]:
-            for d in result.get("documents", []):
-                with st.expander(f"{safe_md(d['title'])} — {d['doc_type']} (sensitivity: {d['sensitivity']})"):
-                    st.write(safe_md(d["summary"]))
+            for d in result.get("documents", []):  # .get: runs saved by older versions lack some fields
+                title = d.get("title") or d.get("url") or "Untitled document"
+                with st.expander(f"{safe_md(title)} — {d.get('doc_type') or 'other'} "
+                                 f"(sensitivity: {d.get('sensitivity') or 'unknown'})"):
+                    st.write(safe_md(d.get("summary") or ""))
                     st.markdown("\n".join(f"- {safe_md(i)}" for i in d.get("security_relevant_items", [])))
                     md = d.get("metadata") or {}
                     if any(md.values()):
                         st.caption("Metadata — author: {} · software: {} · created: {}".format(
                             md.get("author") or "–", md.get("creator") or md.get("producer") or "–",
                             md.get("created") or "–"))
-                    st.caption(d["url"])
+                    st.caption(d.get("url") or "")
         with tabs[4]:
             if not sec:
                 st.write("Not available.")

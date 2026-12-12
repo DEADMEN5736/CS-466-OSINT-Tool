@@ -345,7 +345,8 @@ def test_save_and_load_run_roundtrip(tmp_path):
     assert runs[0]["target"] == "X Corp" and runs[0]["people"] == 1
     loaded = load_run(runs[0]["path"])
     assert "corpus" not in loaded and loaded["employees"][0]["name"] == "Jane Doe"
-    assert any("missing" in e for e in loaded["errors"])   # xlsx does not exist in tmp dir
+    # the stored xlsx does not exist: the report is looked for next to the JSON (the UI rebuilds it there)
+    assert loaded["report_path"] == str(tmp_path / "osint_x_1.xlsx") and not loaded.get("errors")
 
 
 def _fake_fetcher(tmp_path, monkeypatch, responder):

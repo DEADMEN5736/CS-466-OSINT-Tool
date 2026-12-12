@@ -311,7 +311,15 @@ def list_runs(output_dir: Path) -> list[dict]:
 
 
 def load_run(path: Path) -> dict:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not Path(data.get("report_path", "")).exists():
-        data["errors"] = list(data.get("errors", [])) + ["Excel file for this run is missing; regenerate it below."]
+    """A saved run, for replay. Its report is the .xlsx next to the JSON (export writes both with one name).
+
+    The stored report_path is only used if that file exists: a run JSON copied from a teammate's machine
+    points into their home folder, and the UI's attempt to rebuild the workbook there crashed the page
+    ("Access is denied" for their user folder); a run saved without report_path opened as "did not
+    complete". The UI rebuilds a missing workbook next to the JSON from the saved data."""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    stored = data.get("report_path")
+    if not stored or not Path(stored).exists():
+        data["report_path"] = str(path.with_suffix(".xlsx"))
     return data

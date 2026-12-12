@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from streamlit.testing.v1 import AppTest
 
 APP = str(Path(__file__).resolve().parents[1] / "src" / "app.py")
@@ -183,3 +185,32 @@ def test_app_warns_when_reachable_from_the_network(monkeypatch):
         at.run()
         assert not at.exception
         assert any("accepts connections from other machines" in w.value for w in at.warning) == warned, address
+
+
+OLD_RUN = {"scope_domain": "x.edu", "target": {"name": "X University", "website": "https://www.x.edu"},
+           "employees": [{"name": "Jane Doe", "title": "Dean of Students", "email": "jdoe@x.edu"}, {"name": "Bob Roe"}],
+           "documents": [{"title": "Handbook", "url": "https://www.x.edu/h.pdf"}],
+           "summary": {"executive_summary": "Old run."}, "saved_at": "2025-03-01T10:00:00"}
+
+
+@pytest.mark.parametrize("extra", [
+    {},                                                                                   # older run: no report_path
+    {"report_path": "C:/Users/someone-else/CS-466/output/osint_x_edu_20250301_100000.xlsx", "status": "ok"},
+])
+def test_saved_runs_from_older_versions_or_other_machines_replay(monkeypatch, tmp_path, extra):
+    import dataclasses
+    import json
+
+    import osint.config as config
+
+    run = tmp_path / "osint_x_edu_20250301_100000.json"
+    run.write_text(json.dumps({**OLD_RUN, **extra}), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS", dataclasses.replace(config.SETTINGS, output_dir=tmp_path))
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    next(b for b in at.button if b.label == "Load run").click()
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [m.value for m in at.metric][:2] == ["X University", "2"]            # the report view, not "did not complete"
+    assert run.with_suffix(".xlsx").exists()                                     # workbook rebuilt next to the JSON
+    assert not Path("C:/Users/someone-else").exists()

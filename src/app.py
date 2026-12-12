@@ -25,6 +25,7 @@ from osint.docx_report import write_docx
 from osint.orgchart import to_dot
 from osint.media import classify_social
 from osint.graph import initial_state, run_streaming
+from osint import jobs
 from osint.rag import RagError, ReconQA, list_indexes
 from osint.safe_text import safe_md
 
@@ -69,13 +70,17 @@ with st.sidebar:
                                        "crawled under the same rules as the main site. Up to 5.")
     max_pages = st.slider("Page budget", 4, 40, SETTINGS.max_pages,
                           help="Max pages fetched for extraction. Requests are rate-limited and honor robots.txt.")
-    no_llm = st.toggle("No-LLM mode", value=llm_mod.NO_LLM, key="no_llm",
+    busy = jobs.running()
+    no_llm = st.toggle("No-LLM mode", value=llm_mod.NO_LLM, key="no_llm", disabled=bool(busy),
                        help="Make no LLM calls (e.g. when the Groq quota is spent): people are read from the "
                             "pages' name cards, documents by keywords, and the summary is written from the data. "
                             "Needs the in-scope website. Earlier LLM answers in the cache are still reused.")
-    llm_mod.NO_LLM = no_llm
+    if not busy:  # never switch modes under a run that is in progress
+        llm_mod.NO_LLM = no_llm
     authorized = st.checkbox("I am authorized to assess this target")
-    run = st.button("Run reconnaissance", type="primary", width="stretch")
+    run = st.button("Run reconnaissance", type="primary", width="stretch", disabled=bool(busy))
+    if busy:
+        st.caption("⏳ A run is in progress. You can keep using the app; the results appear when it finishes.")
     st.divider()
     reserve = ", ".join(f"`{m}`" for m in RESERVE_MODELS)
     st.markdown(f"**Models:** `{SETTINGS.primary_model}` → fallback `{SETTINGS.fallback_model}`"
@@ -169,26 +174,57 @@ def _use_website(url: str) -> None:
     st.session_state["website_input"] = url
 
 
+def show_run_log(result: dict) -> None:
+    """The run's log lines (what the progress box showed while it ran), collapsed."""
+    lines = result.get("log") or []
+    if lines:
+        with st.expander(f"Run log ({len(lines)} lines)"):
+            st.markdown("\n".join(f"- {safe_md(line)}" for line in lines))
+
+
 # ----------------------------------------------------------------------------- run
-def show_progress(node: str, delta: dict) -> None:
-    st.write(f"**{NODE_LABELS.get(node, node)}**")
-    for line in delta.get("log", []):
-        st.write("  " + safe_md(line))
+def finish(job: jobs.Job) -> None:
+    """Move a finished background run into this session's results."""
+    final = dict(job.result or {})
+    final.pop("corpus", None)  # raw page text is large; it lives in the RAG index now
+    st.session_state["result"] = final
+    st.session_state.pop("replayed", None)
+    st.session_state.pop("job", None)
+    if final.get("index_path"):
+        st.session_state["index_choice"] = final["index_path"]
+
+
+@st.fragment(run_every=1.0)
+def run_progress() -> None:
+    """Live progress of the background run; refreshes itself every second without re-running the page."""
+    job: jobs.Job | None = st.session_state.get("job")
+    if not job:
+        return
+    label = f"Running workflow… {job.elapsed():.0f}s" if not job.done else "Finishing…"
+    with st.status(label, expanded=True):
+        for node, lines in list(job.events):
+            st.write(f"**{NODE_LABELS.get(node, node)}**")
+            for line in lines:
+                st.write("  " + safe_md(line))
+    if job.done:
+        finish(job)
+        st.rerun()
 
 
 if run:
     state = initial_state(address or None, company or None, authorized, max_pages, website or None,
                           extra_domains or None)
-    with st.status("Running workflow…", expanded=True) as status:
-        # the graph's own final state (reducers applied); unexpected errors end up in it, never as a traceback
-        final = run_streaming(state, run_config(address, company), on_update=show_progress)
-        ok = final.get("status") != "failed" and final.get("report_path")
-        status.update(label="Done" if ok else "Stopped", state="complete" if ok else "error")
-    final.pop("corpus", None)  # raw page text is large; it lives in the RAG index now
-    st.session_state["result"] = final
-    st.session_state.pop("replayed", None)
-    if final.get("index_path"):
-        st.session_state["index_choice"] = final["index_path"]
+    try:
+        # the graph runs in a worker thread, so clicks while it works no longer abort it
+        st.session_state["job"] = jobs.start(state, run_streaming, run_config(address, company))
+    except jobs.Busy as e:
+        st.sidebar.warning(str(e))
+    else:
+        st.rerun()  # redraw the sidebar with the run controls locked
+if not st.session_state.get("job") and (other := jobs.running()):
+    st.session_state["job"] = other  # e.g. the page was reloaded during a run: follow it again
+if st.session_state.get("job"):
+    run_progress()
 
 result = st.session_state.get("result")
 report_tab, ask_tab = st.tabs(["📊 Report", "💬 Ask the documents (RAG)"])
@@ -202,6 +238,7 @@ with report_tab:
         st.error("The run did not complete.")
         for e in result.get("errors", []):
             st.write("• " + safe_md(e))
+        show_run_log(result)
         options = target_options(result)
         if options:
             st.markdown("**Is the target one of these?** Pick the site named in your engagement letter, "
@@ -222,6 +259,7 @@ with report_tab:
 
         if st.session_state.get("replayed"):
             st.info(f"Replaying saved run from {result.get('saved_at', '')} — no API calls were made.")
+        show_run_log(result)
         report = Path(result["report_path"])
         if not report.exists():  # e.g. output folder cleaned: rebuild the workbook from the saved state
             write_report(result, report)

@@ -55,9 +55,13 @@ def run_config(address: str | None, company: str | None) -> dict:
     }
 
 
-def require_keys(need_llm: bool = True) -> None:
-    """Fail fast with a readable message if API keys are missing (no Groq key needed in no-LLM mode)."""
-    missing = [k for k in (("GROQ_API_KEY",) if need_llm else ()) + ("TAVILY_API_KEY",) if not os.getenv(k)]
+def require_keys(need_llm: bool = True, need_search: bool = True) -> None:
+    """Fail fast with a readable message if API keys are missing.
+
+    Each caller asks only for what it uses: the LLM needs the Groq key, web search the Tavily key (so
+    no-LLM mode works without a Groq key, and Q&A over a saved index without a Tavily key)."""
+    wanted = (("GROQ_API_KEY",) if need_llm else ()) + (("TAVILY_API_KEY",) if need_search else ())
+    missing = [k for k in wanted if not os.getenv(k)]
     if missing:
         raise ConfigError(
             f"Missing environment variable(s): {', '.join(missing)}. "

@@ -491,7 +491,12 @@ class ReconQA:
         from . import llm as llm_mod
 
         self.agent = None
+        self.offline_reason = ""
         if llm_mod.NO_LLM:  # search-only answers; no Groq client (or key) needed
+            self.offline_reason = "No-LLM mode."
+        elif not os.getenv("GROQ_API_KEY"):  # a saved index can still be searched without any key
+            self.offline_reason = "No Groq API key is set (GROQ_API_KEY), so answers are search-only."
+        if self.offline_reason:
             self.thread_id = str(uuid.uuid4())
             return
         self.agent = create_agent(
@@ -541,7 +546,7 @@ class ReconQA:
         if not question:
             raise RagError("Question is empty.")
         if self.agent is None:
-            return self.search_only(question, "No-LLM mode.")
+            return self.search_only(question, self.offline_reason or "No-LLM mode.")
         cfg = {"configurable": {"thread_id": self.thread_id}, "recursion_limit": 30,
                "run_name": "osint-qa", "tags": ["osint", "rag"]}
         try:

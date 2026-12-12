@@ -101,7 +101,7 @@ def _chat(model: str, max_retries: int = 2):
         from langchain_ollama import ChatOllama
 
         return ChatOllama(model=model[len(LOCAL_PREFIX):], base_url=OLLAMA_URL, temperature=0)
-    require_keys()
+    require_keys(need_search=False)  # a model needs the Groq key, not the search key
     kw = {"reasoning_effort": REASONING_EFFORT} if "gpt-oss" in model and REASONING_EFFORT else {}
     return ChatGroq(model=model, temperature=0, max_retries=max_retries, timeout=90, **kw)
 

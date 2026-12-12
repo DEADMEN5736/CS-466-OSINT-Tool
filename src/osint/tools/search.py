@@ -5,7 +5,7 @@ from __future__ import annotations
 from langchain_tavily import TavilySearch
 
 from ..audit import AUDIT
-from ..config import require_keys
+from ..config import ConfigError, require_keys
 
 
 class SearchError(RuntimeError):
@@ -14,7 +14,10 @@ class SearchError(RuntimeError):
 
 def web_search(query: str, max_results: int = 5, include_domains: list[str] | None = None) -> list[dict]:
     """Return a list of {title, url, content} dicts. Raises SearchError on API failure."""
-    require_keys()
+    try:
+        require_keys(need_llm=False)  # search needs only the Tavily key (no-LLM runs have no Groq key)
+    except ConfigError as e:  # a SearchError is logged by the caller; a ConfigError would stop the run
+        raise SearchError(str(e)) from e
     tool = TavilySearch(max_results=max_results, include_domains=include_domains or None)
     scope = f" (only {', '.join(include_domains)})" if include_domains else ""
     try:

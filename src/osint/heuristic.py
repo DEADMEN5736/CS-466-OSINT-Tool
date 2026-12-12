@@ -302,10 +302,51 @@ def profile_person(html: str, text: str | None = None, scope: str | None = None)
     return {"name": name, "title": profile_title(html, name), "email": email, "phone": phone}
 
 
+PROFILE_PATH = re.compile(r"/(?:staff|faculty|people|person|persons|directory|profiles?|bios?|team|employees?|"
+                          r"experts?|members?)(?:/|[-_.?=]|$)", re.I)
+
+
+def people_from_links(html: str) -> list[dict]:
+    """People a directory page lists only as links to their profiles: <li><a href="/staff/jdoe">Jane Doe</a>.
+
+    Such pages carry no titles or contacts, so the card reader finds nobody; the graph then attaches each
+    link as the person's profile URL and profile enrichment reads the rest from their own page. To stay
+    precise without an LLM, a list counts only with at least 3 name links in one container, each pointing
+    to a people-like path (/staff/, /faculty/, /people/, /directory/, /profile...)."""
+    if not html:
+        return []
+    from urllib.parse import urlparse
+
+    soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
+    groups: dict[int, list] = {}
+    for a in soup.find_all("a", href=True):
+        text = _clean(a.get_text(" ", strip=True))
+        if not is_name(text) or not PROFILE_PATH.search(urlparse(a["href"]).path or ""):
+            continue
+        box = a.find_parent(["ul", "ol", "table", "section", "div"])
+        groups.setdefault(id(box), []).append((text, a))
+    out, seen = [], set()
+    for items in groups.values():
+        if len(items) < 3:
+            continue
+        for name, a in items:
+            key = person_key(name)
+            if key in seen:
+                continue
+            seen.add(key)
+            head = a.find_previous(["h1", "h2", "h3"])
+            section = _clean(head.get_text(" ", strip=True))[:80] if head else None
+            out.append({"name": name, "title": None, "email": None, "phone": None, "department": section or None,
+                        "location": None,
+                        "affiliation": "affiliate" if section and AFFILIATE_SECTION.search(section) else "employee"})
+    return out
+
+
 def page_extraction(html: str, scope: str | None = None, text: str | None = None):
     """The cards as a PageExtraction, the same shape the LLM returns (None when the page has no cards).
 
-    A page without cards whose main heading is a person's name is read as that person's profile."""
+    A page without cards whose main heading is a person's name is read as that person's profile; a page that
+    lists people only as links to their profiles yields their names (people_from_links)."""
     from .models import Employee, PageExtraction, RoleContact
 
     cards = people_from_cards(html)
@@ -321,8 +362,11 @@ def page_extraction(html: str, scope: str | None = None, text: str | None = None
             roles.append(RoleContact(**r))
         except ValueError:
             pass
-    if not people and not roles and (person := profile_person(html, text, scope)):
-        people.append(Employee(**person))
+    if not people and not roles:
+        if person := profile_person(html, text, scope):
+            people.append(Employee(**person))
+        else:  # a directory of name links: names now, details from their profile pages (enrichment)
+            people += [Employee(**p) for p in people_from_links(html)]
     return PageExtraction(employees=people, role_contacts=roles) if people or roles else None
 
 

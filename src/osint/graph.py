@@ -723,7 +723,8 @@ def extract_people(state: ReconState) -> dict:
             visited.append({"url": url, "purpose": "people", "status": "error", "found": 0})
             continue
         if page.content_type != "html" or len(page.text) < 50:
-            visited.append({"url": url, "purpose": "people", "status": "skipped (not HTML)", "found": 0})
+            why = "not HTML" if page.content_type != "html" else "almost no text"
+            visited.append({"url": url, "purpose": "people", "status": f"skipped ({why})", "found": 0})
             continue
         if page.url.rstrip("/").lower() in seen:
             visited.append({"url": url, "purpose": "people", "status": "skipped (duplicate)", "found": 0})

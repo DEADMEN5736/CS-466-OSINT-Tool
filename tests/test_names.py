@@ -118,3 +118,22 @@ def test_profile_contacts_accept_any_domain_of_a_multi_domain_scope():
     assert extract_profile_contacts(text, "Jane Doe", "bradley.edu,bradleybraves.com")[0] == "jdoe@bradley.edu"
     assert extract_profile_contacts(text.replace("bradley.edu", "mail.bradleybraves.com"), "Jane Doe",
                                     "bradley.edu,bradleybraves.com")[0] == "jdoe@mail.bradleybraves.com"
+
+
+DIRECTORY = """<html><body><nav><a href="/staff/x">Home Page</a></nav><h2>Information Technology</h2>
+<ul><li><a href="/staff/arivera">Alex Rivera</a></li><li><a href="/staff/jblake">Jordan Blake</a></li>
+<li><a href="/staff/cmorgan">Casey Morgan</a></li></ul>
+<h2>Advisory Council</h2><ul><li><a href="/people/tr">Taylor Reed</a></li><li><a href="/people/mh">Morgan Hale</a></li>
+<li><a href="/people/rq">Riley Quinn</a></li></ul>
+<h2>News</h2><ul><li><a href="/news/1">Jamie Fox</a></li><li><a href="/news/2">Avery Stone</a></li>
+<li><a href="/news/3">Quinn Parker</a></li></ul>
+<p>Contact <a href="/staff/dellis">Drew Ellis</a> or <a href="/staff/scarter">Sam Carter</a>.</p></body></html>"""
+
+
+def test_no_llm_reads_directories_that_list_people_as_profile_links():
+    people = {p["name"]: p for p in heuristic.people_from_links(DIRECTORY)}
+    assert set(people) == {"Alex Rivera", "Jordan Blake", "Casey Morgan", "Taylor Reed", "Morgan Hale", "Riley Quinn"}
+    assert people["Alex Rivera"]["department"] == "Information Technology"
+    assert people["Taylor Reed"]["affiliation"] == "affiliate"                 # advisory council section
+    out = heuristic.page_extraction(DIRECTORY, scope="test.edu")
+    assert len(out.employees) == 6                                             # news links and 2-name prose skipped

@@ -45,7 +45,11 @@ def extract_profile_contacts(text: str, name: str, scope_domain: str) -> tuple[s
     if not tokens:
         return None, None
     lowered = _fold(text)
-    emails = [e for e in emails_in(text) if e.split("@", 1)[1] == scope_domain or e.endswith("." + scope_domain)]
+    from .tools.crawler import scope_domains
+
+    domains = scope_domains(scope_domain)  # a scope can list several domains: "x.edu,xathletics.com"
+    emails = [e for e in emails_in(text)
+              if any(e.split("@", 1)[1] == d or e.split("@", 1)[1].endswith("." + d) for d in domains)]
     # the best-matching address; among equals, the one the page shows first
     best = max(emails, key=lambda e: (email_name_score(e, name), -lowered.find(e)), default=None)
     email = best if best and email_name_score(best, name) >= 2 else None

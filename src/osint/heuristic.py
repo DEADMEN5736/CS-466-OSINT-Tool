@@ -279,8 +279,33 @@ def fill_from_cards(people: list[dict], html: str, missing: list[str]) -> tuple[
     return added, len(added)
 
 
-def page_extraction(html: str):
-    """The cards as a PageExtraction, the same shape the LLM returns (None when the page has no cards)."""
+def profile_person(html: str, text: str | None = None, scope: str | None = None) -> dict | None:
+    """The one person a profile page is about: the page's main heading (<h1>) is their name.
+
+    Directory pages put names in h2-h6 / bold card headings, which people_from_cards reads; it skips
+    <h1> because that is usually the page title ("Staff Directory"). On a profile page (/staff/jdoe)
+    the <h1> is the person, so no-LLM runs found nobody on such pages. Their title is the role line
+    after the name, and the email and phone are read like profile enrichment does (an address built
+    from their name on an in-scope domain; the nearest phone that is not a fax)."""
+    if not html:
+        return None
+    soup = _strip_chrome(BeautifulSoup(html, "html.parser"))
+    names = [t for t in (_clean(h.get_text(" ", strip=True)) for h in soup.find_all("h1")) if is_name(t)]
+    if len(set(names)) != 1:
+        return None
+    name = names[0]
+    from .enrich import extract_profile_contacts
+
+    email, phone = (None, None)
+    if scope:
+        email, phone = extract_profile_contacts(text or soup.get_text(" ", strip=True), name, scope)
+    return {"name": name, "title": profile_title(html, name), "email": email, "phone": phone}
+
+
+def page_extraction(html: str, scope: str | None = None, text: str | None = None):
+    """The cards as a PageExtraction, the same shape the LLM returns (None when the page has no cards).
+
+    A page without cards whose main heading is a person's name is read as that person's profile."""
     from .models import Employee, PageExtraction, RoleContact
 
     cards = people_from_cards(html)
@@ -296,6 +321,8 @@ def page_extraction(html: str):
             roles.append(RoleContact(**r))
         except ValueError:
             pass
+    if not people and not roles and (person := profile_person(html, text, scope)):
+        people.append(Employee(**person))
     return PageExtraction(employees=people, role_contacts=roles) if people or roles else None
 
 

@@ -94,3 +94,27 @@ def test_fax_numbers_are_not_phones(page, number, kept):
 def test_cards_skip_a_fax_listed_before_the_phone():
     card = "<h3>Jane Doe</h3><p>Professor</p><p>Fax: (309) 677-2222</p><p>Phone: (309) 677-1111</p>"
     assert heuristic.people_from_cards(card)[0]["phone"] == "(309) 677-1111"
+
+
+PROFILE = ("<html><body><nav><a href='/'>Home</a></nav><h1>Alex Rivera</h1><p>IT Specialist, Information Technology</p>"
+           "<p>arivera@test.edu</p><p>Fax: (555) 010-9999</p><p>Phone: (555) 010-1000</p></body></html>")
+
+
+def test_no_llm_reads_a_profile_page_whose_heading_is_the_person():
+    out = heuristic.page_extraction(PROFILE, scope="test.edu", text=heuristic._clean(
+        "Home Alex Rivera IT Specialist, Information Technology arivera@test.edu Fax: (555) 010-9999 "
+        "Phone: (555) 010-1000"))
+    assert [(e.name, e.title, e.email, e.phone) for e in out.employees] == [
+        ("Alex Rivera", "IT Specialist, Information Technology", "arivera@test.edu", "(555) 010-1000")]
+
+
+def test_page_titles_and_two_person_pages_are_not_profiles():
+    assert heuristic.profile_person("<h1>Staff Directory</h1><p>IT Services</p>", scope="test.edu") is None
+    assert heuristic.profile_person("<h1>Alex Rivera</h1><h1>Jordan Blake</h1>", scope="test.edu") is None
+
+
+def test_profile_contacts_accept_any_domain_of_a_multi_domain_scope():
+    text = "Jane Doe, Director. jdoe@bradley.edu (309) 677-1111"
+    assert extract_profile_contacts(text, "Jane Doe", "bradley.edu,bradleybraves.com")[0] == "jdoe@bradley.edu"
+    assert extract_profile_contacts(text.replace("bradley.edu", "mail.bradleybraves.com"), "Jane Doe",
+                                    "bradley.edu,bradleybraves.com")[0] == "jdoe@mail.bradleybraves.com"

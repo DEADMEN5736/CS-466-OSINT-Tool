@@ -630,7 +630,8 @@ def _merge_extraction(result: PageExtraction, more: PageExtraction) -> None:
     result.role_contacts += [r for r in more.role_contacts if (r.label, r.email, r.phone) not in roles]
 
 
-def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtraction | None, str, list[str]]:
+def _extract_page(org: str, page, texts: str | list[str], scope: str | None = None
+                  ) -> tuple[PageExtraction | None, str, list[str]]:
     """LLM extraction for one page (one call per text window) plus the recall retry:
     (result, recall note, errors). Thread-safe."""
     texts = [texts] if isinstance(texts, str) else texts
@@ -652,7 +653,7 @@ def _extract_page(org: str, page, texts: str | list[str]) -> tuple[PageExtractio
             _merge_extraction(result, part)
     if result is None:
         # every model failed (typically free-tier quotas): read the page's own cards instead of losing it
-        fallback = heuristic.page_extraction(page.html)
+        fallback = heuristic.page_extraction(page.html, scope=scope, text=page.text)
         if fallback is None:
             return None, "", errors
         why = "no-LLM mode" if llm_mod.NO_LLM else "LLM unavailable"
@@ -737,7 +738,7 @@ def extract_people(state: ReconState) -> dict:
             split_pages.append(f"{page.url} ({len(texts)} parts)")
         slot = {"url": page.url, "purpose": "people", "status": "ok", "found": 0}
         visited.append(slot)  # keeps the crawl log in crawl order
-        jobs.append((page, pool.submit(_extract_page, org, page, texts), slot))
+        jobs.append((page, pool.submit(_extract_page, org, page, texts, scope), slot))
     pool.shutdown(wait=True)
     for page, future, slot in jobs:  # results in crawl order, so runs stay reproducible
         result, note, errs = future.result()
@@ -746,8 +747,8 @@ def extract_people(state: ReconState) -> dict:
             card_fallbacks.append(note)
         elif note:
             recall_retries.append(note)
-        if result is None:
-            slot["status"] = "llm error"
+        if result is None:  # nothing read: the LLM failed, or (no-LLM mode) the page has no name cards
+            slot["status"] = "llm error" if errs else "no people found"
             continue
         url = page.url
         try:

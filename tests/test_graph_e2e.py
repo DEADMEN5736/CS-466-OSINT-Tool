@@ -79,7 +79,6 @@ def offline(monkeypatch, tmp_path):
         {"title": "X University", "url": SITE, "content": "Official site"}] if include_domains is None else [])
     monkeypatch.setattr(graph, "invoke_structured", fake_llm)
     monkeypatch.setattr(graph, "_fetcher", lambda scope: FakeFetcher())
-    monkeypatch.setattr(graph, "_http_stats", lambda: "HTTP: offline")
     monkeypatch.setattr(graph, "email_security", lambda d: {
         "domain": d, "mx": ["mx.google.com"], "provider": "Google Workspace", "spf": {"all": "~all"},
         "dmarc": {"policy": "none"}, "senders": [], "spoofability": "high", "reasons": ["DMARC p=none"]})
@@ -256,3 +255,17 @@ def test_cli_runs_offline(offline, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert code == 0, out
     assert "[validate_input] Input accepted" in out and "Report:" in out
+
+
+def test_each_run_starts_with_fresh_fetchers(monkeypatch):
+    """A robots.txt outage in one run must not keep the site blocked for later runs in the same app."""
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setenv("TAVILY_API_KEY", "test")
+    first = graph._fetcher("x.edu")
+    first._robots["https://www.x.edu"] = None
+    first.robots_notes["https://www.x.edu"] = "robots.txt unreachable (ReadTimeout): site treated as disallowed"
+    assert graph._fetcher("x.edu") is first                        # shared within a run (one rate limit)
+    out = graph.validate_input(graph.initial_state(None, None, authorized=True, website="www.x.edu"))
+    assert out["status"] == "ok"
+    fresh = graph._fetcher("x.edu")
+    assert fresh is not first and not fresh.robots_notes            # robots.txt is read again

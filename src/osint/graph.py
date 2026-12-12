@@ -161,6 +161,17 @@ def _fetcher(scope: str) -> ScopedFetcher:
         return _fetchers[scope]
 
 
+def _reset_fetchers() -> None:
+    """Start of a run: fresh fetchers, so robots.txt is read again.
+
+    A fetcher keeps robots.txt verdicts for its lifetime, and an unreachable robots.txt means
+    "disallow everything" (RFC 9309). Kept for the whole process, one robots.txt timeout during one
+    run blocked that site for every later run until the Streamlit app was restarted. (The on-disk
+    response cache is separate and still serves repeat runs.)"""
+    with _fetchers_lock:
+        _fetchers.clear()
+
+
 def _similar(a: str, b: str) -> float:
     a, b = a.lower().strip(), b.lower().strip()
     if a in b or b in a:
@@ -226,6 +237,7 @@ def validate_input(state: ReconState) -> dict:
     USAGE.reset()
     AUDIT.reset()
     search_mod.reset()
+    _reset_fetchers()
     if problems:
         return {"status": "failed", "errors": problems, "log": ["Input rejected: " + " ".join(problems)]}
     return {"address": address, "company_name": company, "website": website, "status": "ok",
@@ -1119,13 +1131,6 @@ def _email_sec_brief(sec: dict) -> str:
             f"third-party senders: {', '.join(sec['senders'][:8]) or 'none'}")
 
 
-def _http_stats() -> str:
-    with _fetchers_lock:
-        made = sum(f.requests_made for f in _fetchers.values())
-        hits = sum(f.cache.hits for f in _fetchers.values())
-    return f"HTTP: {made} requests to the target, {hits} served from cache."
-
-
 def export(state: ReconState) -> dict:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = (state.get("scope_domain") or "target").replace(".", "_")
@@ -1169,7 +1174,7 @@ def export(state: ReconState) -> dict:
     except Exception as e:
         return {**result, "errors": [f"Could not save run JSON: {e}"],
                 "log": [USAGE.describe(), f"Report written to {path}"]}
-    return {**result, "log": [USAGE.describe(), _http_stats(), describe_audit(audit_summary), *change_log,
+    return {**result, "log": [USAGE.describe(), describe_audit(audit_summary), *change_log,
                               "Time per step: " + describe_timings(state.get("timings") or []),
                               f"Report written to {path} (+ .json for replay)"]}
 
